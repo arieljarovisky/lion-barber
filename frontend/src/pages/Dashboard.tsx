@@ -930,7 +930,6 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
 
   /** Cierre y horario por día de la barbería para la grilla de agenda. Sin esto, solo se aplicaba al abrir Configuración. */
   useEffect(() => {
-    if (!canAccessDashboard) return;
     let cancelled = false;
     api
       .getShopSettings()
@@ -947,7 +946,7 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
     return () => {
       cancelled = true;
     };
-  }, [canAccessDashboard]);
+  }, []);
 
   useEffect(() => {
     if (view !== 'configuracion' || !isAdmin) return;
@@ -1636,13 +1635,34 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
     );
   };
 
-  const renderBarberDayAgendaRows = (barber: Barber, barberAppointments: Appointment[]) =>
-    buildDayTimelineRowsGrouped(
-      barberAppointments,
+  const isShopClosedOn = (dateStrValue: string) => {
+    const weekday = getIsoWeekdayFromYmd(dateStrValue);
+    return !shopDays.includes(weekday) || shopClosedDates.includes(dateStrValue);
+  };
+
+  const isBarberOffOn = (barberId: string | undefined, dateStrValue: string) => {
+    if (!barberId) return false;
+    const weekday = getIsoWeekdayFromYmd(dateStrValue);
+    return agendaRestrictionsByBarber[barberId]?.offWeekdays.has(weekday) ?? false;
+  };
+
+  /** Feriado, día cerrado del local o franco: todos los horarios libres se ven bloqueados. */
+  const getDayTimelineRows = (barberId: string | undefined, apps: Appointment[], forDate: string) => {
+    const fullDayClosed = isShopClosedOn(forDate) || isBarberOffOn(barberId, forDate);
+    if (fullDayClosed) {
+      return buildDayTimelineRows(apps, agendaTimeSlots, new Set(agendaTimeSlots));
+    }
+    return buildDayTimelineRowsGrouped(
+      apps,
       agendaTimeSlots,
-      dateStr,
-      getBlocksForBarberDate(barber.id, dateStr)
-    ).map((row) => {
+      forDate,
+      getBlocksForBarberDate(barberId, forDate),
+      getBlockedSlotsForBarberDate(barberId, forDate)
+    );
+  };
+
+  const renderBarberDayAgendaRows = (barber: Barber, barberAppointments: Appointment[]) =>
+    getDayTimelineRows(barber.id, barberAppointments, dateStr).map((row) => {
       const canManage = canStaffManageBarber(barber.id);
       if (row.kind === 'free') {
         if (!canManage) {
@@ -1701,7 +1721,7 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
               {row.slot}
             </span>
             <span className="flex flex-1 items-center gap-1.5 border border-red-200 rounded-lg px-2.5 py-1.5 text-xs font-bold uppercase tracking-wide text-red-600">
-              Bloqueado
+              {shopClosedDates.includes(dateStr) ? 'Feriado' : 'Bloqueado'}
             </span>
           </div>
         );
@@ -2649,6 +2669,20 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
           <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">{serviceError}</div>
         )}
 
+        {view === 'agenda' && shopClosedDates.includes(dateStr) && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+            <p className="font-bold">Feriado</p>
+            <p className="mt-1 text-red-800/90">El local está cerrado. En la agenda todos los horarios figuran bloqueados.</p>
+          </div>
+        )}
+
+        {view === 'agenda' && !isWeekView && !shopClosedDates.includes(dateStr) && !shopDays.includes(getIsoWeekdayFromYmd(dateStr)) && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+            <p className="font-bold">Local cerrado</p>
+            <p className="mt-1 text-red-800/90">Este día no abre. En la agenda todos los horarios figuran bloqueados.</p>
+          </div>
+        )}
+
         {view === 'agenda' && !isWeekView && closedDateSet.has(dateStr) && (
           <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
             <p className="font-bold">Caja cerrada para este día</p>
@@ -2829,18 +2863,28 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
                   <div className="w-20 min-w-[5rem] flex-shrink-0 py-3 px-4 bg-zinc-900 text-white font-bold text-sm uppercase tracking-wider flex items-center">
                     Hora
                   </div>
-                  {weekDays.map((day) => (
+                    {weekDays.map((day) => {
+                      const dayYmd = format(day, 'yyyy-MM-dd');
+                      const dayIsHoliday = shopClosedDates.includes(dayYmd);
+                      const dayShopClosed = dayIsHoliday || !shopDays.includes(getIsoWeekday(day));
+                      return (
                     <div
                       key={day.toISOString()}
-                      className="py-3 px-2 text-center min-w-[110px] flex-1 border-l border-zinc-200"
+                      className={`py-3 px-2 text-center min-w-[110px] flex-1 border-l border-zinc-200 ${dayShopClosed ? 'bg-red-50/80' : ''}`}
                     >
                       <span className="block text-xs font-bold text-zinc-500 uppercase tracking-widest">
                         {format(day, 'EEE', { locale: es })}
                       </span>
                       <span className="block text-2xl font-black text-zinc-900 mt-1">{format(day, 'd')}</span>
                       <span className="block text-xs text-zinc-400 mt-0.5">{format(day, 'MMM', { locale: es })}</span>
+                      {dayShopClosed && (
+                        <span className="mt-1 inline-block rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-red-700">
+                          {dayIsHoliday ? 'Feriado' : 'Cerrado'}
+                        </span>
+                      )}
                     </div>
-                  ))}
+                      );
+                    })}
                 </div>
               )}
             </div>
@@ -3032,11 +3076,10 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
                       agendasOnly ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain' : ''
                     }`}
                   >
-                      {buildDayTimelineRowsGrouped(
+                      {getDayTimelineRows(
+                        appointmentsByBarber[0]?.barber.id,
                         appointmentsByBarber[0].appointments,
-                        agendaTimeSlots,
-                        dateStr,
-                        getBlocksForBarberDate(appointmentsByBarber[0]?.barber.id, dateStr)
+                        dateStr
                       ).map((row) => {
                         if (row.kind === 'free') {
                           const bid = appointmentsByBarber[0]?.barber.id;
@@ -3080,7 +3123,7 @@ export default function Dashboard({ agendasOnly = false }: { agendasOnly?: boole
                               </div>
                               <div className="flex-1 min-w-0 border-l-2 border-red-200 pl-4 sm:pl-5 -ml-px">
                                 <div className="flex w-full items-center gap-2 rounded-xl border border-red-200 bg-red-100/70 px-3 py-2.5 text-left text-sm text-red-700">
-                                  <span className="font-semibold">Bloqueado</span>
+                                  <span className="font-semibold">{shopClosedDates.includes(dateStr) ? 'Feriado' : 'Bloqueado'}</span>
                                 </div>
                               </div>
                             </li>

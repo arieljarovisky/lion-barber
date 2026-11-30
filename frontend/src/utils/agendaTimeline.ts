@@ -140,7 +140,8 @@ export function buildDayTimelineRowsGrouped(
   apps: Appointment[],
   slots: string[],
   dateStr: string,
-  blocks: BarberTimeBlockRow[]
+  blocks: BarberTimeBlockRow[],
+  blockedSlots?: Set<string>
 ): DayTimelineRow[] {
   const byStart = new Map<string, Appointment>();
   for (const a of apps) {
@@ -172,6 +173,9 @@ export function buildDayTimelineRowsGrouped(
         }
         rows.push({ kind: 'blocked-group', slots: groupSlots, block });
         i = j;
+      } else if (blockedSlots?.has(slot)) {
+        rows.push({ kind: 'blocked', slot });
+        i += 1;
       } else {
         rows.push({ kind: 'free', slot });
         i += 1;
