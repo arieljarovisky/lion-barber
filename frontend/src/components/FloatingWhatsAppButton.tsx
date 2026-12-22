@@ -5,7 +5,7 @@ import { WhatsAppIcon } from './WhatsAppIcon';
 /** Botón flotante para contactar / reservar por WhatsApp (páginas públicas). */
 export default function FloatingWhatsAppButton() {
   const { pathname } = useLocation();
-  if (pathname.startsWith('/dashboard')) return null;
+  if (pathname.startsWith('/dashboard') || pathname.startsWith('/demo')) return null;
 
   return (
     <a
