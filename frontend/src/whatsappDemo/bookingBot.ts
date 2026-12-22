@@ -1,21 +1,19 @@
 import { DEPOSIT_PAYMENT_MINUTES } from '../constants/depositPayment';
-import { DEPOSIT_PERCENT } from '../constants/deposit';
 import { SHOP_ADDRESS } from '../constants/shopLocation';
-import { calculateDepositAmountArs, formatCatalogPriceArs, parseArsAmount } from '../utils/money';
+import { formatCatalogPriceArs, parseArsAmount } from '../utils/money';
+import { BookingDesk, DEPOSIT_REFUND_MIN_HOURS, depositFor, formatPesos, toMinutes } from './bookingDesk';
 import type {
   BookingSource,
   BotInput,
   BotReply,
+  ChatBot,
   DemoBarber,
   DemoBooking,
   DemoService,
 } from './types';
 import { addDays, isInPeriod, normalize, understand, weekdayOf, type DayPeriod } from './understand';
 
-const DAYS_AHEAD = 14;
-/** Igual que DEPOSIT_REFUND_MIN_HOURS del backend. */
-const DEPOSIT_REFUND_MIN_HOURS = 2;
-const WEEKDAY_NAMES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const WEEKDAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
 /** Cuántos días y horarios nombrar por mensaje, para que se lea como una charla. */
 const DAYS_TO_MENTION = 4;
@@ -31,32 +29,6 @@ interface Draft {
   date?: string;
   time?: string;
   period?: DayPeriod;
-}
-
-function toMinutes(time: string): number {
-  const [h, m] = time.split(':').map(Number);
-  return h * 60 + m;
-}
-
-function todayInArgentina(now: number): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Argentina/Buenos_Aires',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
-}
-
-function startsAt(date: string, time: string): number {
-  return Date.parse(`${date}T${time}:00-03:00`);
-}
-
-export function formatDay(date: string): string {
-  return `${WEEKDAY_NAMES[weekdayOf(date)]} ${Number(date.slice(8))}/${Number(date.slice(5, 7))}`;
-}
-
-export function formatPesos(amount: number): string {
-  return `$${Math.round(amount).toLocaleString('es-AR')}`;
 }
 
 /** "a, b y c" */
@@ -75,12 +47,12 @@ const YES = /^(si|dale|ok|oka|okey|listo|bueno|obvio|claro|confirmo|confirmar|de
 const NO = /^(no|nop|mejor no)\b/;
 
 /** Conversación de reserva de un cliente. No depende de la pantalla ni de quién envía los mensajes. */
-export class BookingBot {
+export class BookingBot implements ChatBot {
+  private readonly desk: BookingDesk;
+  private readonly source: BookingSource;
   private step: Step = 'idle';
   private draft: Draft = {};
   private clientName = '';
-  private nextId = 1;
-  private bookingList: DemoBooking[] = [];
   /** Servicios entre los que dudamos tras un texto ambiguo ("un corte"). */
   private serviceChoices: DemoService[] = [];
   private servicesListed = false;
@@ -91,13 +63,13 @@ export class BookingBot {
   /** Le preguntamos si quiere un turno: un "sí" empieza la reserva. */
   private inviting = false;
 
-  constructor(
-    private readonly source: BookingSource,
-    private readonly now: () => number = Date.now
-  ) {}
+  constructor(source: BookingSource | BookingDesk, now: () => number = Date.now) {
+    this.desk = source instanceof BookingDesk ? source : new BookingDesk(source, now);
+    this.source = this.desk.source;
+  }
 
   get bookings(): DemoBooking[] {
-    return this.bookingList.map((b) => ({ ...b }));
+    return this.desk.bookings;
   }
 
   async handle(input: BotInput): Promise<BotReply[]> {
@@ -115,10 +87,7 @@ export class BookingBot {
 
   /** Libera los turnos cuya seña no se pagó a tiempo y avisa al cliente. */
   expirePending(): BotReply[] {
-    const late = this.bookingList.filter(
-      (b) => b.status === 'pending_payment' && this.now() >= b.paymentDueAt
-    );
-    for (const b of late) b.status = 'expired';
+    const late = this.desk.expireLate();
     return late.map((b) => ({
       text: `${this.firstName(b.name)}, pasaron los ${DEPOSIT_PAYMENT_MINUTES} minutos y no me llegó la seña, así que tuve que liberar el turno ${this.when(b.date, b.time)}. Si todavía lo querés, decime y busco lugar de nuevo.`,
     }));
@@ -238,7 +207,7 @@ export class BookingBot {
   }
 
   private today(): string {
-    return todayInArgentina(this.now());
+    return this.desk.today();
   }
 
   private firstName(name = this.clientName): string {
@@ -249,7 +218,7 @@ export class BookingBot {
   private day(date: string): string {
     if (date === this.today()) return 'hoy';
     if (date === addDays(this.today(), 1)) return 'mañana';
-    return `el ${WEEKDAY_NAMES[weekdayOf(date)].toLowerCase()} ${Number(date.slice(8))}`;
+    return `el ${WEEKDAY_NAMES[weekdayOf(date)]} ${Number(date.slice(8))}`;
   }
 
   /** "de hoy a las 17:00", "del jueves 24 a las 17:00" */
@@ -332,7 +301,7 @@ export class BookingBot {
     if (d.barber === undefined) return this.askBarber(d.service);
     if (!d.date) return this.askDate(d.service);
 
-    const slots = await this.freeSlots(d.date, d.barber, d.service.duration);
+    const slots = await this.desk.freeSlots(d.date, d.barber, d.service.duration);
     if (!slots.length) {
       const day = this.day(d.date);
       d.date = undefined;
@@ -391,8 +360,8 @@ export class BookingBot {
 
   private async askDate(service: DemoService, before = ''): Promise<BotReply[]> {
     this.step = 'date';
-    const days = Array.from({ length: DAYS_AHEAD }, (_, i) => addDays(this.today(), i));
-    const slots = await Promise.all(days.map((day) => this.freeSlots(day, this.draft.barber ?? null, service.duration)));
+    const days = this.desk.nextDays();
+    const slots = await Promise.all(days.map((day) => this.desk.freeSlots(day, this.draft.barber ?? null, service.duration)));
     const free = days.filter((_, i) => slots[i].length).slice(0, DAYS_TO_MENTION);
     if (!free.length) {
       const who = this.withBarber();
@@ -424,7 +393,7 @@ export class BookingBot {
   private async allTimes(): Promise<BotReply[]> {
     const { service, barber, date } = this.draft;
     if (!service || !date) return this.advance();
-    this.offered = await this.freeSlots(date, barber ?? null, service.duration);
+    this.offered = await this.desk.freeSlots(date, barber ?? null, service.duration);
     if (!this.offered.length) return this.advance();
     return [{ text: `Estos son todos los que tengo ${this.day(date)}${this.withBarber()}: ${join(this.offered)}. ¿Cuál preferís?` }];
   }
@@ -432,7 +401,7 @@ export class BookingBot {
   private summary(service: DemoService, date: string, time: string): BotReply[] {
     this.step = 'confirm';
     const price = parseArsAmount(service.price) ?? 0;
-    const deposit = formatPesos(calculateDepositAmountArs(price, DEPOSIT_PERCENT));
+    const deposit = formatPesos(depositFor(service));
     return [
       {
         text: `${this.firstName()}, te anoto *${service.name.toLowerCase()}*${this.withBarber() || ' con el primero que esté libre'}, ${this.day(date)} a las *${time}*.\n\nSale ${formatPesos(price)}: ${deposit} de seña para confirmarlo y el resto lo pagás en el local. ¿Te lo reservo?`,
@@ -443,25 +412,19 @@ export class BookingBot {
   private async confirm(): Promise<BotReply[]> {
     const { service, date, time } = this.draft;
     if (!service || !date || !time) return this.advance();
-    const barber = await this.findFreeBarber(date, time, service.duration, this.draft.barber ?? null);
-    // Si se ocupó mientras conversábamos, advance() ofrece los horarios más cercanos.
-    if (!barber) return this.advance();
-    const booking: DemoBooking = {
-      id: String(this.nextId++),
+    const booking = await this.desk.reserve({
       name: this.clientName,
       service,
-      barber,
+      barber: this.draft.barber ?? null,
       date,
       time,
-      depositArs: calculateDepositAmountArs(parseArsAmount(service.price) ?? 0, DEPOSIT_PERCENT),
-      paymentDueAt: this.now() + DEPOSIT_PAYMENT_MINUTES * 60_000,
-      status: 'pending_payment',
-    };
-    this.bookingList.push(booking);
+    });
+    // Si se ocupó mientras conversábamos, advance() ofrece los horarios más cercanos.
+    if (!booking) return this.advance();
     this.reset();
     return [
       {
-        text: `¡Buenísimo! Te guardo el lugar con ${barber.name} por *${DEPOSIT_PAYMENT_MINUTES} minutos*. Pagá la seña de ${formatPesos(booking.depositArs)} con este link de Mercado Pago y queda confirmado:`,
+        text: `¡Buenísimo! Te guardo el lugar con ${booking.barber.name} por *${DEPOSIT_PAYMENT_MINUTES} minutos*. Pagá la seña de ${formatPesos(booking.depositArs)} con este link de Mercado Pago y queda confirmado:`,
         link: this.payLink(booking),
       },
     ];
@@ -472,7 +435,7 @@ export class BookingBot {
   }
 
   private checkPayment(): BotReply[] {
-    const pending = this.bookingList.find((b) => b.status === 'pending_payment');
+    const pending = this.desk.pending();
     if (pending) return [{ text: 'Todavía no me figura el pago. Te dejo el link de nuevo:', link: this.payLink(pending) }];
     const next = this.activeBookings()[0];
     if (next) return [{ text: `Sí, la seña ya me figura. Te esperamos ${this.day(next.date)} a las ${next.time}.` }];
@@ -480,7 +443,7 @@ export class BookingBot {
   }
 
   private pay(id: string): BotReply[] {
-    const b = this.bookingList.find((x) => x.id === id);
+    const b = this.desk.find(id);
     if (!b || b.status === 'cancelled' || b.status === 'expired') {
       return [{ text: 'Ese turno ya no está reservado. Si querés, te busco otro.' }];
     }
@@ -494,11 +457,7 @@ export class BookingBot {
   }
 
   private activeBookings(): DemoBooking[] {
-    return this.bookingList
-      .filter(
-        (b) => (b.status === 'scheduled' || b.status === 'pending_payment') && startsAt(b.date, b.time) > this.now()
-      )
-      .sort((a, b) => startsAt(a.date, a.time) - startsAt(b.date, b.time));
+    return this.desk.active();
   }
 
   private describe(b: DemoBooking): string {
@@ -517,10 +476,6 @@ export class BookingBot {
         ...(pending ? { link: this.payLink(pending) } : {}),
       },
     ];
-  }
-
-  private refundable(b: DemoBooking): boolean {
-    return startsAt(b.date, b.time) - this.now() >= DEPOSIT_REFUND_MIN_HOURS * 3_600_000;
   }
 
   private startCancel(text: string): BotReply[] {
@@ -549,7 +504,7 @@ export class BookingBot {
     const deposit =
       b.status !== 'scheduled'
         ? ''
-        : this.refundable(b)
+        : this.desk.refundable(b)
           ? ` Te devolvemos la seña de ${formatPesos(b.depositArs)}.`
           : ` Como faltan menos de ${DEPOSIT_REFUND_MIN_HOURS} horas, la seña no se devuelve.`;
     return [{ text: `¿Seguro que cancelo tu ${this.describe(b)}?${deposit}` }];
@@ -565,46 +520,12 @@ export class BookingBot {
     if (!YES.test(t) && !/\bcancela/.test(t)) return [{ text: '¿Lo cancelo? Respondeme sí o no.' }];
     this.reset();
     if (!this.activeBookings().includes(b)) return [{ text: 'Ese turno ya no estaba reservado.' }];
-    const refund = b.status === 'scheduled' && this.refundable(b);
+    const refund = this.desk.refundable(b);
     b.status = 'cancelled';
     return [
       {
         text: `Listo, lo cancelé.${refund ? ` La seña de ${formatPesos(b.depositArs)} vuelve a tu cuenta de Mercado Pago.` : ''} Cuando quieras otro turno, escribime.`,
       },
     ];
-  }
-
-  /** Horarios libres descontando los que ya pasaron y los reservados en esta misma charla. */
-  private async freeSlots(date: string, barber: DemoBarber | null, duration: number): Promise<string[]> {
-    const taken = this.bookingList.filter(
-      (b) => b.date === date && (b.status === 'scheduled' || b.status === 'pending_payment')
-    );
-    let slots: string[];
-    if (!barber && taken.length) {
-      const perBarber = await Promise.all(this.source.barbers.map((b) => this.freeSlots(date, b, duration)));
-      slots = [...new Set(perBarber.flat())].sort();
-    } else {
-      slots = await this.source.getSlots(date, barber?.id ?? null, duration);
-    }
-    return slots.filter((time) => {
-      if (startsAt(date, time) <= this.now()) return false;
-      const start = toMinutes(time);
-      return !taken.some((b) => {
-        const other = toMinutes(b.time);
-        return b.barber.id === barber?.id && start < other + b.service.duration && other < start + duration;
-      });
-    });
-  }
-
-  private async findFreeBarber(
-    date: string,
-    time: string,
-    duration: number,
-    wanted: DemoBarber | null
-  ): Promise<DemoBarber | null> {
-    for (const barber of wanted ? [wanted] : this.source.barbers) {
-      if ((await this.freeSlots(date, barber, duration)).includes(time)) return barber;
-    }
-    return null;
   }
 }

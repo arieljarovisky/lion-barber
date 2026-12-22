@@ -38,6 +38,15 @@ export interface BotInput {
   text: string;
   /** Id de la opción, si el cliente tocó un botón o un enlace. */
   optionId?: string;
+  /** Es la transcripción de una nota de voz. */
+  voice?: boolean;
+}
+
+export interface ChatBot {
+  readonly bookings: DemoBooking[];
+  handle(input: BotInput): Promise<BotReply[]>;
+  /** Libera los turnos con la seña vencida y devuelve los avisos para el cliente. */
+  expirePending(): BotReply[];
 }
 
 export type BookingStatus = 'pending_payment' | 'scheduled' | 'cancelled' | 'expired';
