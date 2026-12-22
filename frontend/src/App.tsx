@@ -12,6 +12,7 @@ import Login from './pages/Login';
 import Perfil from './pages/Perfil';
 import PoliticaPrivacidad from './pages/PoliticaPrivacidad';
 import TerminosCondiciones from './pages/TerminosCondiciones';
+import WhatsAppDemoPage from './pages/WhatsAppDemoPage';
 import ProtectedRoute from './components/ProtectedRoute';
 import { AuthProvider } from './contexts/AuthContext';
 import { ConfirmProvider } from './contexts/ConfirmContext';
@@ -32,6 +33,7 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/privacidad" element={<PoliticaPrivacidad />} />
           <Route path="/terminos" element={<TerminosCondiciones />} />
+          <Route path="/demo/whatsapp" element={<WhatsAppDemoPage />} />
           <Route
             path="/dashboard/clientes/:clientId"
             element={

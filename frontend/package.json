@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
+    "test": "tsx --test src/whatsappDemo/*.test.ts",
     "favicons:import-logos": "node scripts/import-new-logos.mjs",
     "favicons:transparent": "node scripts/transparent-favicons.mjs"
   },

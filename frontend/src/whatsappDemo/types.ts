@@ -1,0 +1,58 @@
+export interface DemoService {
+  id: string;
+  name: string;
+  /** Precio de catálogo tal como lo devuelve la API (ej. "$20.000"). */
+  price: string;
+  duration: number;
+}
+
+export interface DemoBarber {
+  id: string;
+  name: string;
+}
+
+/** De dónde salen servicios, barberos y horarios. Solo lectura: la demo nunca crea turnos reales. */
+export interface BookingSource {
+  services: DemoService[];
+  barbers: DemoBarber[];
+  /** Horarios libres (HH:mm). `barberId` null = cualquier barbero. */
+  getSlots(date: string, barberId: string | null, durationMinutes: number): Promise<string[]>;
+}
+
+export interface ReplyOption {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+/**
+ * Mensaje del bot con los mismos formatos que admite WhatsApp:
+ * hasta 3 botones de 20 caracteres, o una lista de hasta 10 filas de 24.
+ */
+export interface BotReply {
+  text: string;
+  buttons?: ReplyOption[];
+  list?: { button: string; rows: ReplyOption[] };
+}
+
+export interface BotInput {
+  /** Texto escrito, o el título de la opción tocada. */
+  text: string;
+  /** Id de la opción, si el cliente tocó un botón o una fila. */
+  optionId?: string;
+}
+
+export type BookingStatus = 'pending_payment' | 'scheduled' | 'cancelled' | 'expired';
+
+export interface DemoBooking {
+  id: string;
+  name: string;
+  service: DemoService;
+  barber: DemoBarber;
+  date: string;
+  time: string;
+  depositArs: number;
+  /** Epoch ms en que vence el plazo para pagar la seña. */
+  paymentDueAt: number;
+  status: BookingStatus;
+}
