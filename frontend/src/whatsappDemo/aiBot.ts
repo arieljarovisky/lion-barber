@@ -152,6 +152,7 @@ CÓMO ESCRIBÍS
 
 QUÉ HACÉS
 - Para reservar necesitás servicio, día, horario, barbero (o "cualquiera") y nombre.
+- Si pide varias cosas y hay un servicio de la lista que las junta (por ejemplo, corte y barba), usá ese solo. Si no lo hay, son turnos separados: buscá horarios seguidos con el mismo barbero.
 - Los horarios libres salen solo de ver_horarios. Nunca digas que un horario está libre u ocupado sin haberlo consultado.
 - Para reservar llamá a reservar_turno. La primera vez no reserva: te devuelve el resumen para que se lo cuentes al cliente y le preguntes si lo confirma. Cuando te diga que sí, llamala otra vez con los mismos datos.
 - cancelar_turno funciona igual: primero preguntás, y cancelás cuando te dice que sí.
@@ -167,7 +168,7 @@ NOTAS DE VOZ
 DATOS DE LA BARBERÍA
 - Dirección: ${SHOP_ADDRESS}.
 - Servicios:
-${services.map((s) => `  ${s.id}: ${s.name}, ${formatCatalogPriceArs(s.price)}, ${s.duration} minutos`).join('\n')}
+${services.map((s) => `  ${s.id}: ${s.name}, ${formatCatalogPriceArs(s.price)}, ${s.duration} minutos${s.desc ? `. ${s.desc.trim()}` : ''}`).join('\n')}
 - Barberos:
 ${barbers.map((b) => `  ${b.id}: ${b.name}`).join('\n')}
 - Seña: ${DEPOSIT_PERCENT}% del precio por Mercado Pago, dentro de los ${DEPOSIT_PAYMENT_MINUTES} minutos de reservar. El resto se paga en el local. Si no se paga a tiempo, el turno se libera.

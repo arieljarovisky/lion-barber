@@ -38,13 +38,13 @@ test('saluda sin gastar IA', async () => {
 test('reserva recién cuando el cliente confirma en otro mensaje', async () => {
   const { bot, say } = setup(reservar, reservar);
   const [resumen] = await say('Barba mañana a las 6, soy Lucas Pérez');
-  assert.match(resumen.text, /"reservado":false.*\$5\.000/);
+  assert.match(resumen.text, /"reservado":false.*\$6\.500/);
   assert.equal(resumen.link, undefined);
   assert.equal(bot.bookings.length, 0);
 
   const [listo] = await say('dale');
   assert.match(listo.text, /"reservado":true/);
-  assert.equal(listo.link?.title, 'Pagar seña de $5.000');
+  assert.equal(listo.link?.title, 'Pagar seña de $6.500');
   assert.equal(bot.bookings[0].status, 'pending_payment');
 
   const [pago] = await bot.handle({ text: 'Pago', optionId: listo.link?.id });
@@ -83,12 +83,18 @@ test('rechaza horarios ocupados y datos inventados', async () => {
   assert.equal((await say('hola, un turno'))[0].text, 'ok');
 });
 
+test('la IA conoce los servicios combinados con su precio', async () => {
+  const { say, seen } = setup(() => 'ok');
+  await say('corte y barba');
+  assert.match(seen[0][0].content, /corte__barba: Corte \+ Barba, \$35\.000, 60 minutos/);
+});
+
 test('consulta horarios por día y por barbero', async () => {
   const { say } = setup(async (call) => {
     const dias = await call('ver_horarios', { servicio_id: 'corte' });
     assert.deepEqual(dias[0], { fecha: '2026-12-22', dia: 'Martes 22/12', primero: '10:00', ultimo: '18:00', libres: 4 });
     const dia = await call('ver_horarios', { servicio_id: 'corte', fecha: '2026-12-23', barbero_id: 'barber_3' });
-    assert.deepEqual(dia.libres, { Toni: ['10:00', '11:00', '17:00', '18:00'] });
+    assert.deepEqual(dia.libres, { Jaime: ['10:00', '11:00', '17:00', '18:00'] });
     return 'ok';
   });
   assert.equal((await say('¿Qué tenés?'))[0].text, 'ok');
@@ -112,7 +118,7 @@ test('la IA sabe qué mensajes fueron audios y qué turnos hay', async () => {
   await say('sí');
   await say('¿a qué hora era?');
   assert.equal(seen[0][1].content, '[Nota de voz transcripta] una barba para mañana a las seis');
-  assert.match(seen[2][0].content, /turno_id 1: Arreglo de barba con Valen, miércoles 23\/12 a las 18:00/);
+  assert.match(seen[2][0].content, /turno_id 1: Arreglo de barba con Valentin, miércoles 23\/12 a las 18:00/);
   assert.match(seen[2][0].content, /Hoy es martes 22\/12 \(2026-12-22\) y son las 09:00/);
 });
 
@@ -145,7 +151,7 @@ test('sin IA sigue contestando el bot de reglas', async () => {
   });
   assert.match((await say('Arreglo de barba mañana a las 18'))[0].text, /quién/i);
   assert.equal(bot.usingAi, false);
-  assert.ok((await say('con Toni'))[0].text);
+  assert.ok((await say('con Jaime'))[0].text);
 });
 
 test('avisa cuando vence la seña y la IA se entera', async () => {

@@ -104,12 +104,17 @@ export function isInPeriod(time: string, period: DayPeriod): boolean {
 
 function findServices(text: string, services: DemoService[]): DemoService[] {
   const said = new Set(words(text));
-  const scored = services.map((service) => ({
-    service,
-    score: new Set(words(service.name).filter((w) => said.has(w))).size,
-  }));
+  const scored = services.map((service) => {
+    const name = new Set(words(service.name));
+    const score = [...name].filter((w) => said.has(w)).length;
+    return { service, score, unsaid: name.size - score };
+  });
   const best = Math.max(0, ...scored.map((s) => s.score));
-  return best === 0 ? [] : scored.filter((s) => s.score === best).map((s) => s.service);
+  if (best === 0) return [];
+  // "corte de cabello" es ese servicio, no también "corte cabello largo".
+  const matches = scored.filter((s) => s.score === best);
+  const closest = Math.min(...matches.map((s) => s.unsaid));
+  return matches.filter((s) => s.unsaid === closest).map((s) => s.service);
 }
 
 /** Lo último que preguntó el bot: ayuda a leer respuestas cortas como "5" o "mañana". */

@@ -23,14 +23,14 @@ type Recording = {
 
 const AI_EXAMPLES = [
   '¿Tenés algo mañana después de las 6?',
-  'Mi hijo de 4 necesita un corte el sábado',
+  'Corte y barba para el sábado a la tarde',
   'Quiero hacerme la barba, me da igual con quién',
   '¿Cuánto sale el corte?',
 ];
 
 const EXAMPLES = [
   'Arreglo de barba mañana a la tarde',
-  '¿Tenés lugar el sábado con Toni?',
+  '¿Tenés lugar el sábado con Jaime?',
   'Rapado con cualquiera a las 5',
   '¿Cuánto sale el corte?',
 ];

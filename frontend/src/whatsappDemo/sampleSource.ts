@@ -1,21 +1,26 @@
 import type { BookingSource } from './types';
 import { weekdayOf } from './understand';
 
-/** Datos de ejemplo para mostrar la demo sin conexión con la agenda real. */
+/** Servicios, precios y barberos copiados de la barbería (diciembre 2026). Los horarios son inventados. */
 export const sampleSource: BookingSource = {
   services: [
-    { id: 'corte', name: 'Corte de cabello', price: '$20.000', duration: 30 },
-    { id: 'corte_ninos', name: 'Corte de niños 0 a 6', price: '$22.000', duration: 30 },
-    { id: 'cabellos_largos', name: 'Cabellos largos 10cm', price: '$22.000', duration: 45 },
-    { id: 'arreglo_barba', name: 'Arreglo de barba', price: '$10.000', duration: 30 },
-    { id: 'perfilado_cejas', name: 'Perfilado de cejas', price: '$1.000', duration: 15 },
-    { id: 'rapado', name: 'Rapado', price: '$10.000', duration: 20 },
-    { id: 'afeitado_tradicional', name: 'Afeitado tradicional', price: '$8.000', duration: 30 },
+    { id: 'corte', name: 'Corte de cabello', price: '$26.000', duration: 40, desc: 'Corte clásico o degradado' },
+    { id: 'cabellos_largos', name: 'Corte cabello largo', price: '$29.000', duration: 60, desc: 'Corte y moldeado para cabellos largos con mas de 10cm' },
+    { id: 'corte_ninos', name: 'Corte de niños 0 a 6 años', price: '$29.000', duration: 40, desc: 'Corte especial para los más pequeños.' },
+    { id: 'arreglo_barba', name: 'Arreglo de barba', price: '$13.000', duration: 20, desc: 'Perfilado de barba con líneas bien definidas acorde a tu estilo.' },
+    { id: 'afeitado_tradicional', name: 'Afeitado tradicional', price: '$8.000', duration: 10, desc: 'Afeitado clásico a cero con maquina' },
+    { id: 'rapado', name: 'Rapado', price: '$13.000', duration: 20, desc: 'Rapado completo a máquina.' },
+    { id: 'perfilado_cejas', name: 'Perfilado de cejas', price: '$2.000', duration: 10, desc: 'Diseño y perfilado de cejas.' },
+    { id: 'corte__barba', name: 'Corte + Barba', price: '$35.000', duration: 60, desc: 'Corte de cabello y arreglo de la barba para un look completo' },
+    { id: 'corte__cejas', name: 'Corte + Perf. Cejas', price: '$28.000', duration: 40, desc: 'Corte de cabello y perfilado de cejas' },
+    { id: 'corte__afeitado', name: 'Corte + Afeitado', price: '$30.000', duration: 40, desc: 'Corte de cabello con un acabado al ras en la barba' },
+    { id: 'rapado__barba', name: 'Rapado + Barba', price: '$26.000', duration: 40, desc: 'Rapado completo al ras con una barba bien definida' },
+    { id: 'rapado__afeitado', name: 'Rapado + Afeitado', price: '$18.000', duration: 20, desc: 'Terminaciones a cero para una mayor suavidad en la piel' },
   ],
   barbers: [
-    { id: 'barber_2', name: 'Valen' },
-    { id: 'barber_3', name: 'Toni' },
-    { id: 'barber_1', name: 'Agus' },
+    { id: 'barber_2', name: 'Valentin' },
+    { id: 'barber_3', name: 'Jaime' },
+    { id: 'barber_1', name: 'Agustin' },
   ],
   async getSlots(date, barberId, durationMinutes) {
     if (weekdayOf(date) === 0) return [];

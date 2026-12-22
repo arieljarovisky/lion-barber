@@ -4,6 +4,7 @@ export interface DemoService {
   /** Precio de catálogo tal como lo devuelve la API (ej. "$20.000"). */
   price: string;
   duration: number;
+  desc?: string;
 }
 
 export interface DemoBarber {

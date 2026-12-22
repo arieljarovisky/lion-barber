@@ -62,10 +62,12 @@ test('entiende horarios', () => {
 });
 
 test('reconoce servicio y barbero', () => {
-  assert.deepEqual(read('arreglo de barba con toni').services, ['arreglo_barba']);
-  assert.equal(read('arreglo de barba con toni').barber, 'Toni');
+  assert.deepEqual(read('arreglo de barba con jaime').services, ['arreglo_barba']);
+  assert.equal(read('arreglo de barba con jaime').barber, 'Jaime');
   assert.deepEqual(read('un corte para mi nene').services, ['corte_ninos']);
-  assert.deepEqual(read('quiero un corte').services, ['corte', 'corte_ninos']);
+  assert.deepEqual(read('quiero un corte').services, ['corte', 'corte__barba', 'corte__afeitado']);
+  assert.deepEqual(read('corte y barba').services, ['corte__barba']);
+  assert.deepEqual(read('corte de cabello').services, ['corte']);
   assert.deepEqual(read('hola').services, []);
 });
 
@@ -80,10 +82,10 @@ test('reserva completa charlando, con respuestas cortas', async () => {
   const [summary] = await say('soy martín pérez');
   assert.match(summary.text, /^Martín, te anoto \*corte de cabello\*/);
   assert.match(summary.text, /mañana a las \*17:00\*/);
-  assert.match(summary.text, /\$10\.000/);
+  assert.match(summary.text, /\$13\.000/);
   await say('dale');
   assert.equal(bot.bookings[0].name, 'Martín Pérez');
-  assert.equal(bot.bookings[0].barber.name, 'Valen');
+  assert.equal(bot.bookings[0].barber.name, 'Valentin');
   assert.equal(bot.bookings[0].status, 'pending_payment');
   await tap('pay:1');
   assert.equal(bot.bookings[0].status, 'scheduled');
@@ -95,7 +97,7 @@ test('reserva completa charlando, con respuestas cortas', async () => {
 
 test('con un solo mensaje completo solo falta el nombre', async () => {
   const { say } = setup();
-  const [reply] = await say('Arreglo de barba con Toni mañana a las 17:20');
+  const [reply] = await say('Arreglo de barba con Jaime mañana a las 17:20');
   assert.match(reply.text, /nombre de quién/);
   const [summary] = await say('Ana');
   assert.match(summary.text, /mañana a las \*17:20\*/);
@@ -103,41 +105,41 @@ test('con un solo mensaje completo solo falta el nombre', async () => {
 
 test('si el horario pedido está ocupado ofrece los más cercanos', async () => {
   const { say } = setup();
-  const [reply] = await say('rapado con Agus mañana a las 17:40');
+  const [reply] = await say('rapado con Agustin mañana a las 17:40');
   assert.match(reply.text, /17:00, 17:20 o 18:00\?/);
 });
 
 test('si el día no tiene lugar propone otros días', async () => {
   const { say } = setup(async (date) => (date === '2026-12-23' ? [] : hours));
-  const [reply] = await say('rapado con Agus mañana');
-  assert.match(reply.text, /mañana no me queda nada con Agus/);
+  const [reply] = await say('rapado con Agustin mañana');
+  assert.match(reply.text, /mañana no me queda nada con Agustin/);
   assert.match(reply.text, /Tengo lugar hoy, el jueves 24/);
 });
 
 test('en la pregunta de horario entiende "de mañana", "el primero" y pedir más', async () => {
   const { say } = setup();
-  await say('rapado con Agus el jueves');
+  await say('rapado con Agustin el jueves');
   assert.match((await say('qué otro horario hay?'))[0].text, /10:20, 10:40/);
   const [morning] = await say('de mañana');
-  assert.match(morning.text, /a la mañana con Agus tengo a las 10:00/);
+  assert.match(morning.text, /a la mañana con Agustin tengo a las 10:00/);
   assert.match((await say('el primero'))[0].text, /a las 10:00 tengo lugar/);
 });
 
 test('se puede cambiar de idea en el resumen', async () => {
   const { say } = setup();
-  await say('rapado con Agus mañana a las 17');
+  await say('rapado con Agustin mañana a las 17');
   await say('Ana');
   assert.match((await say('mejor a las 18'))[0].text, /a las \*18:00\*/);
   assert.match((await say('no'))[0].text, /qué te cambio/);
   assert.match((await say('el barbero'))[0].text, /Con quién/);
-  assert.match((await say('Toni'))[0].text, /con Toni/);
+  assert.match((await say('Jaime'))[0].text, /con Jaime/);
 });
 
 test('responde precio y dirección sin perder la reserva', async () => {
   const { say } = setup();
-  await say('rapado con Agus');
+  await say('rapado con Agustin');
   const replies = await say('¿cuánto sale?');
-  assert.match(replies[0].text, /Rapado: \$10\.000/);
+  assert.match(replies[0].text, /Rapado: \$13\.000/);
   assert.match(replies[1].text, /Qué día/);
   assert.match((await say('dónde queda?'))[0].text, /Repetto/);
   assert.match((await say('mañana a las 17'))[0].text, /nombre de quién/);
@@ -145,18 +147,18 @@ test('responde precio y dirección sin perder la reserva', async () => {
 
 test('el horario reservado deja de ofrecerse para ese barbero', async () => {
   const { say, tap } = setup();
-  await say('corte de cabello con Toni mañana a las 17:00');
+  await say('corte de cabello con Jaime mañana a las 17:00');
   await say('Ana');
   await say('dale');
   await tap('pay:1');
-  const [reply] = await say('rapado con Toni mañana a las 17:20');
-  assert.match(reply.text, /no tengo lugar con Toni/);
+  const [reply] = await say('rapado con Jaime mañana a las 17:20');
+  assert.match(reply.text, /no tengo lugar con Jaime/);
 });
 
 test('si se ocupa antes de confirmar no reserva', async () => {
   let free = hours;
   const { bot, say } = setup(async () => free);
-  await say('rapado con Agus mañana a las 17');
+  await say('rapado con Agustin mañana a las 17');
   await say('Ana');
   free = hours.filter((h) => h !== '17:00');
   assert.match((await say('sí'))[0].text, /no tengo lugar/);
@@ -165,7 +167,7 @@ test('si se ocupa antes de confirmar no reserva', async () => {
 
 test('la seña impaga vence a los 10 minutos', async () => {
   const { bot, clock, say, tap } = setup();
-  await say('rapado con Agus mañana a las 17');
+  await say('rapado con Agustin mañana a las 17');
   await say('Ana');
   await say('sí');
   const [reminder] = await say('ya pagué');
@@ -178,7 +180,7 @@ test('la seña impaga vence a los 10 minutos', async () => {
 
 test('al cancelar pide confirmación e informa la devolución según las 2 horas', async () => {
   const { bot, clock, say, tap } = setup();
-  await say('rapado con Agus hoy a las 17');
+  await say('rapado con Agustin hoy a las 17');
   await say('Ana');
   await say('sí');
   await tap('pay:1');
@@ -193,20 +195,20 @@ test('al cancelar pide confirmación e informa la devolución según las 2 horas
 
 test('con dos turnos pregunta cuál cancelar', async () => {
   const { bot, say } = setup();
-  await say('rapado con Agus mañana a las 17');
+  await say('rapado con Agustin mañana a las 17');
   await say('Ana');
   await say('sí');
-  await say('rapado con Toni el jueves a las 11');
+  await say('rapado con Jaime el jueves a las 11');
   await say('sí');
   assert.match((await say('cancelar'))[0].text, /Cuál cancelo/);
-  assert.match((await say('el del jueves'))[0].text, /con Toni/);
+  assert.match((await say('el del jueves'))[0].text, /con Jaime/);
   await say('sí');
   assert.deepEqual(bot.bookings.map((b) => b.status), ['pending_payment', 'cancelled']);
 });
 
 test('reconoce al cliente que vuelve a saludar', async () => {
   const { say } = setup();
-  await say('rapado con Agus mañana a las 17');
+  await say('rapado con Agustin mañana a las 17');
   await say('Ana');
   await say('sí');
   const [hello] = await say('hola');
@@ -218,7 +220,7 @@ test('reconoce al cliente que vuelve a saludar', async () => {
 test('no ofrece horarios que ya pasaron', async () => {
   const { clock, say } = setup();
   clock.now = Date.parse('2026-12-22T16:30:00-03:00');
-  const [reply] = await say('rapado con Agus hoy');
+  const [reply] = await say('rapado con Agustin hoy');
   assert.match(reply.text, /tengo a las 17:00/);
 });
 
@@ -230,7 +232,7 @@ test('si falla la agenda avisa y conserva lo elegido', async () => {
   });
   const quiet = console.error;
   console.error = () => {};
-  const [failed] = await say('rapado con Agus mañana a las 17');
+  const [failed] = await say('rapado con Agustin mañana a las 17');
   console.error = quiet;
   assert.match(failed.text, /no pude mirar la agenda/);
   down = false;
@@ -239,6 +241,6 @@ test('si falla la agenda avisa y conserva lo elegido', async () => {
 
 test('si duda entre servicios, la respuesta se lee sobre esas opciones', async () => {
   const { say } = setup();
-  assert.match((await say('quiero un corte'))[0].text, /Corte de cabello .* o Corte de niños/);
+  assert.match((await say('quiero un corte'))[0].text, /Corte de cabello .* o Corte \+ Afeitado/);
   assert.match((await say('el de cabello'))[0].text, /Perfecto, corte de cabello/);
 });
