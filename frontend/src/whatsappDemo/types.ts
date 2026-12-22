@@ -22,23 +22,21 @@ export interface BookingSource {
 export interface ReplyOption {
   id: string;
   title: string;
-  description?: string;
 }
 
-/**
- * Mensaje del bot con los mismos formatos que admite WhatsApp:
- * hasta 3 botones de 20 caracteres, o una lista de hasta 10 filas de 24.
- */
+/** Mensaje del bot. Los botones solo se usan en el primer saludo; el resto se conversa. */
 export interface BotReply {
   text: string;
+  /** WhatsApp admite hasta 3 botones de 20 caracteres. */
   buttons?: ReplyOption[];
-  list?: { button: string; rows: ReplyOption[] };
+  /** Enlace dentro del mensaje (en la demo, el pago simulado de la seña). */
+  link?: ReplyOption;
 }
 
 export interface BotInput {
   /** Texto escrito, o el título de la opción tocada. */
   text: string;
-  /** Id de la opción, si el cliente tocó un botón o una fila. */
+  /** Id de la opción, si el cliente tocó un botón o un enlace. */
   optionId?: string;
 }
 

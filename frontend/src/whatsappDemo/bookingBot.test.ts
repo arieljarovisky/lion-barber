@@ -69,22 +69,28 @@ test('reconoce servicio y barbero', () => {
   assert.deepEqual(read('hola').services, []);
 });
 
-test('reserva completa tocando opciones', async () => {
-  const { bot, say, tap } = setup();
+test('reserva completa charlando, con respuestas cortas', async () => {
+  const { bot, log, say, tap } = setup();
   await say('Hola');
   await tap('book');
-  await tap('service:corte');
-  await tap('barber:any');
-  await tap('date:2026-12-23');
-  await tap('time:17:00');
-  const [summary] = await say('Martín Pérez');
-  assert.match(summary.text, /Martín Pérez/);
+  await say('corte de cabello');
+  await say('me da igual');
+  await say('mañana');
+  await say('5');
+  const [summary] = await say('soy martín pérez');
+  assert.match(summary.text, /^Martín, te anoto \*corte de cabello\*/);
+  assert.match(summary.text, /mañana a las \*17:00\*/);
   assert.match(summary.text, /\$10\.000/);
-  await tap('confirm');
-  assert.equal(bot.bookings[0].status, 'pending_payment');
+  await say('dale');
+  assert.equal(bot.bookings[0].name, 'Martín Pérez');
   assert.equal(bot.bookings[0].barber.name, 'Valen');
+  assert.equal(bot.bookings[0].status, 'pending_payment');
   await tap('pay:1');
   assert.equal(bot.bookings[0].status, 'scheduled');
+  await say('gracias');
+  await say('mis turnos');
+  assert.equal(log[0].buttons?.length, 3);
+  assert.ok(log.slice(1).every((r) => !r.buttons), 'solo el saludo lleva botones');
 });
 
 test('con un solo mensaje completo solo falta el nombre', async () => {
@@ -92,28 +98,49 @@ test('con un solo mensaje completo solo falta el nombre', async () => {
   const [reply] = await say('Arreglo de barba con Toni mañana a las 17:20');
   assert.match(reply.text, /nombre de quién/);
   const [summary] = await say('Ana');
-  assert.match(summary.text, /Miércoles 23\/12 a las \*17:20\*/);
+  assert.match(summary.text, /mañana a las \*17:20\*/);
 });
 
 test('si el horario pedido está ocupado ofrece los más cercanos', async () => {
   const { say } = setup();
   const [reply] = await say('rapado con Agus mañana a las 17:40');
-  assert.deepEqual(reply.buttons?.map((b) => b.title), ['17:00', '17:20', '18:00']);
+  assert.match(reply.text, /17:00, 17:20 o 18:00\?/);
 });
 
 test('si el día no tiene lugar propone otros días', async () => {
   const { say } = setup(async (date) => (date === '2026-12-23' ? [] : hours));
   const [reply] = await say('rapado con Agus mañana');
-  assert.match(reply.text, /Miércoles 23\/12 no quedan turnos con Agus/);
-  assert.ok(reply.list?.rows.every((r) => r.id !== 'date:2026-12-23'));
+  assert.match(reply.text, /mañana no me queda nada con Agus/);
+  assert.match(reply.text, /Tengo lugar hoy, el jueves 24/);
+});
+
+test('en la pregunta de horario entiende "de mañana", "el primero" y pedir más', async () => {
+  const { say } = setup();
+  await say('rapado con Agus el jueves');
+  assert.match((await say('qué otro horario hay?'))[0].text, /10:20, 10:40/);
+  const [morning] = await say('de mañana');
+  assert.match(morning.text, /a la mañana con Agus tengo a las 10:00/);
+  assert.match((await say('el primero'))[0].text, /a las 10:00 tengo lugar/);
 });
 
 test('se puede cambiar de idea en el resumen', async () => {
   const { say } = setup();
   await say('rapado con Agus mañana a las 17');
   await say('Ana');
-  const [reply] = await say('mejor a las 18');
-  assert.match(reply.text, /a las \*18:00\*/);
+  assert.match((await say('mejor a las 18'))[0].text, /a las \*18:00\*/);
+  assert.match((await say('no'))[0].text, /qué te cambio/);
+  assert.match((await say('el barbero'))[0].text, /Con quién/);
+  assert.match((await say('Toni'))[0].text, /con Toni/);
+});
+
+test('responde precio y dirección sin perder la reserva', async () => {
+  const { say } = setup();
+  await say('rapado con Agus');
+  const replies = await say('¿cuánto sale?');
+  assert.match(replies[0].text, /Rapado: \$10\.000/);
+  assert.match(replies[1].text, /Qué día/);
+  assert.match((await say('dónde queda?'))[0].text, /Repetto/);
+  assert.match((await say('mañana a las 17'))[0].text, /nombre de quién/);
 });
 
 test('el horario reservado deja de ofrecerse para ese barbero', async () => {
@@ -123,7 +150,7 @@ test('el horario reservado deja de ofrecerse para ese barbero', async () => {
   await say('dale');
   await tap('pay:1');
   const [reply] = await say('rapado con Toni mañana a las 17:20');
-  assert.match(reply.text, /no hay lugar con Toni/);
+  assert.match(reply.text, /no tengo lugar con Toni/);
 });
 
 test('si se ocupa antes de confirmar no reserva', async () => {
@@ -132,8 +159,7 @@ test('si se ocupa antes de confirmar no reserva', async () => {
   await say('rapado con Agus mañana a las 17');
   await say('Ana');
   free = hours.filter((h) => h !== '17:00');
-  const [reply] = await say('sí');
-  assert.match(reply.text, /no hay lugar/);
+  assert.match((await say('sí'))[0].text, /no tengo lugar/);
   assert.equal(bot.bookings.length, 0);
 });
 
@@ -142,30 +168,58 @@ test('la seña impaga vence a los 10 minutos', async () => {
   await say('rapado con Agus mañana a las 17');
   await say('Ana');
   await say('sí');
+  const [reminder] = await say('ya pagué');
+  assert.match(reminder.text, /no me figura/);
+  assert.equal(reminder.link?.id, 'pay:1');
   clock.now += 10 * 60_000;
-  const replies = await tap('pay:1');
-  assert.match(replies[0].text, /liberamos el turno/);
+  assert.match((await tap('pay:1'))[0].text, /liberar el turno de mañana a las 17:00/);
   assert.equal(bot.bookings[0].status, 'expired');
 });
 
-test('al cancelar informa la devolución según las 2 horas', async () => {
+test('al cancelar pide confirmación e informa la devolución según las 2 horas', async () => {
   const { bot, clock, say, tap } = setup();
   await say('rapado con Agus hoy a las 17');
   await say('Ana');
   await say('sí');
   await tap('pay:1');
-  assert.match((await tap('cancel:1'))[0].text, /Te devolvemos la seña/);
+  assert.match((await say('no puedo ir'))[0].text, /Te devolvemos la seña/);
+  await say('no');
+  assert.equal(bot.bookings[0].status, 'scheduled');
   clock.now = Date.parse('2026-12-22T15:30:00-03:00');
-  assert.match((await tap('cancel:1'))[0].text, /no se devuelve/);
-  await tap('cancel-yes:1');
+  assert.match((await say('quiero cancelar'))[0].text, /no se devuelve/);
+  await say('sí');
   assert.equal(bot.bookings[0].status, 'cancelled');
+});
+
+test('con dos turnos pregunta cuál cancelar', async () => {
+  const { bot, say } = setup();
+  await say('rapado con Agus mañana a las 17');
+  await say('Ana');
+  await say('sí');
+  await say('rapado con Toni el jueves a las 11');
+  await say('sí');
+  assert.match((await say('cancelar'))[0].text, /Cuál cancelo/);
+  assert.match((await say('el del jueves'))[0].text, /con Toni/);
+  await say('sí');
+  assert.deepEqual(bot.bookings.map((b) => b.status), ['pending_payment', 'cancelled']);
+});
+
+test('reconoce al cliente que vuelve a saludar', async () => {
+  const { say } = setup();
+  await say('rapado con Agus mañana a las 17');
+  await say('Ana');
+  await say('sí');
+  const [hello] = await say('hola');
+  assert.match(hello.text, /Hola de nuevo, Ana/);
+  assert.equal(hello.buttons, undefined);
+  assert.match((await say('sí'))[0].text, /Ana! ¿Qué te querés hacer/);
 });
 
 test('no ofrece horarios que ya pasaron', async () => {
   const { clock, say } = setup();
   clock.now = Date.parse('2026-12-22T16:30:00-03:00');
   const [reply] = await say('rapado con Agus hoy');
-  assert.equal(reply.list?.rows[0].title, '17:00');
+  assert.match(reply.text, /tengo a las 17:00/);
 });
 
 test('si falla la agenda avisa y conserva lo elegido', async () => {
@@ -178,32 +232,13 @@ test('si falla la agenda avisa y conserva lo elegido', async () => {
   console.error = () => {};
   const [failed] = await say('rapado con Agus mañana a las 17');
   console.error = quiet;
-  assert.match(failed.text, /No pude consultar la agenda/);
+  assert.match(failed.text, /no pude mirar la agenda/);
   down = false;
   assert.match((await say('a las 17'))[0].text, /nombre de quién/);
 });
 
-test('respeta los límites de WhatsApp para botones y listas', async () => {
-  const { log, say, tap } = setup();
-  await say('Hola');
-  await tap('book');
-  await tap('service:corte');
-  await tap('barber:barber_1');
-  await tap('more:date:1');
-  await tap('date:2026-12-23');
-  await tap('more:time:1');
-  await tap('time:17:00');
-  await say('Ana');
-  await tap('change');
-  await tap('change:time');
-  await tap('time:18:00');
-  await tap('confirm');
-  await tap('mine');
-  await tap('cancel:1');
-  for (const reply of log) {
-    assert.ok((reply.buttons?.length ?? 0) <= 3);
-    for (const b of reply.buttons ?? []) assert.ok(b.title.length <= 20, b.title);
-    assert.ok((reply.list?.rows.length ?? 0) <= 10);
-    for (const r of reply.list?.rows ?? []) assert.ok(r.title.length <= 24, r.title);
-  }
+test('si duda entre servicios, la respuesta se lee sobre esas opciones', async () => {
+  const { say } = setup();
+  assert.match((await say('quiero un corte'))[0].text, /Corte de cabello .* o Corte de niños/);
+  assert.match((await say('el de cabello'))[0].text, /Perfecto, corte de cabello/);
 });

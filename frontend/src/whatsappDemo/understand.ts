@@ -112,18 +112,32 @@ function findServices(text: string, services: DemoService[]): DemoService[] {
   return best === 0 ? [] : scored.filter((s) => s.score === best).map((s) => s.service);
 }
 
+/** Lo último que preguntó el bot: ayuda a leer respuestas cortas como "5" o "mañana". */
+export type Expecting = 'date' | 'time';
+
+function withContext(t: string, expecting?: Expecting): string {
+  if (expecting === 'time') {
+    if (/^(?:de |mejor )?manana$/.test(t)) return 'a la manana';
+    const hour = t.match(/^(?:tipo |a eso de |mejor )?(\d{1,2})(?: y (?:media|cuarto))?$/);
+    if (hour) return t.replace(/(\d{1,2})/, 'a las $1');
+  }
+  if (expecting === 'date' && /^\d{1,2}$/.test(t)) return `el ${t}`;
+  return t;
+}
+
 /** Extrae del mensaje todo lo que sirva para reservar. Son reglas fijas: no usa IA. */
 export function understand(
   text: string,
   catalog: { services: DemoService[]; barbers: DemoBarber[] },
-  today: string
+  today: string,
+  expecting?: Expecting
 ): Understood {
-  const t = normalize(text);
+  const t = withContext(normalize(text).replace(/[¿?¡!.,]+$/g, ''), expecting);
   const said = new Set(t.match(/[a-z]+/g) ?? []);
   const result: Understood = { services: findServices(text, catalog.services) };
   const barber = catalog.barbers.find((b) => said.has(normalize(b.name).split(' ')[0]));
   if (barber) result.barber = barber;
-  else if (/\bcualquiera?\b|\bindistinto\b|\bda igual\b/.test(t)) result.barber = null;
+  else if (/\bcualquiera?\b|\bindistinto\b|\bda igual\b|\bel que (?:sea|este|puedas?)\b|\bsin preferencia\b|\bno tengo preferencia\b/.test(t)) result.barber = null;
   result.date = findDate(t, today);
   result.time = findTime(t);
   result.period = findPeriod(t);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { CheckCheck, List, RotateCcw, SendHorizontal, X } from 'lucide-react';
+import { CheckCheck, RotateCcw, SendHorizontal } from 'lucide-react';
 import { LION_LOGO_URL } from '../constants/brandLogo';
 import { BookingBot, formatDay, formatPesos } from './bookingBot';
 import type { BookingSource, BotInput, BotReply, DemoBooking } from './types';
@@ -15,7 +15,7 @@ const EXAMPLES = [
   'Arreglo de barba mañana a la tarde',
   '¿Tenés lugar el sábado con Toni?',
   'Rapado con cualquiera a las 5',
-  'Mis turnos',
+  '¿Cuánto sale el corte?',
 ];
 
 function clockTime(): string {
@@ -64,7 +64,6 @@ function Conversation({
   const [bookings, setBookings] = useState<DemoBooking[]>([]);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
-  const [openList, setOpenList] = useState<BotReply['list'] | null>(null);
   const busy = useRef(false);
   const alive = useRef(true);
   const nextId = useRef(1);
@@ -78,10 +77,9 @@ function Conversation({
     async (input: BotInput) => {
       if (busy.current || !input.text.trim()) return;
       busy.current = true;
-      setOpenList(null);
       add('client', [{ text: input.text.trim() }]);
       setTyping(true);
-      const [replies] = await Promise.all([bot.handle(input), pause(600)]);
+      const [replies] = await Promise.all([bot.handle(input), pause(900)]);
       busy.current = false;
       if (!alive.current) return;
       setTyping(false);
@@ -134,7 +132,7 @@ function Conversation({
           Reservá un turno por WhatsApp
         </h1>
         <p className="mt-3 max-w-md text-base font-medium leading-relaxed">
-          Escribí como si fueras un cliente, o tocá las opciones del chat.
+          Escribí como si fueras un cliente. El bot te contesta charlando.
         </p>
       </header>
 
@@ -162,7 +160,7 @@ function Conversation({
             Es una demo: no se reserva ni se cobra nada de verdad. {sourceNote}
           </p>
           {messages.map((m) => (
-            <Bubble key={m.id} message={m} disabled={typing} onPick={send} onOpenList={setOpenList} />
+            <Bubble key={m.id} message={m} disabled={typing} onPick={send} />
           ))}
           {typing && (
             <p className="w-fit rounded-xl rounded-tl-none bg-white px-4 py-2 text-sm text-zinc-600">escribiendo…</p>
@@ -187,8 +185,6 @@ function Conversation({
             <SendHorizontal size={20} aria-hidden />
           </button>
         </form>
-
-        {openList && <OptionSheet list={openList} onClose={() => setOpenList(null)} onPick={send} />}
       </section>
 
       <section aria-labelledby="demo-ejemplos" className="md:col-start-1 md:row-start-2">
@@ -234,13 +230,11 @@ function Bubble({
   message,
   disabled,
   onPick,
-  onOpenList,
 }: {
   key?: number;
   message: ChatMessage;
   disabled: boolean;
   onPick: (input: BotInput) => Promise<void>;
-  onOpenList: (list: BotReply['list']) => void;
 }) {
   const { reply, from, at } = message;
   const option =
@@ -259,6 +253,16 @@ function Bubble({
     <div className="w-fit max-w-[86%] overflow-hidden rounded-xl rounded-tl-none bg-white text-[15px] leading-snug">
       <div className="px-3 py-1.5">
         <span className="whitespace-pre-wrap break-words">{formatted(reply.text)}</span>
+        {reply.link && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void onPick({ text: 'Pago de la seña enviado', optionId: reply.link?.id })}
+            className="block min-h-11 text-left font-medium text-[#0369a1] underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[#075e54]"
+          >
+            {reply.link.title}
+          </button>
+        )}
         <span className="ml-2 text-xs text-zinc-600">{at}</span>
       </div>
       {reply.buttons?.map((b) => (
@@ -273,70 +277,6 @@ function Bubble({
           </button>
         </div>
       ))}
-      {reply.list && (
-        <div className="border-t border-zinc-200">
-          <button type="button" disabled={disabled} className={option} onClick={() => onOpenList(reply.list)}>
-            <List size={18} aria-hidden /> {reply.list.button}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function OptionSheet({
-  list,
-  onClose,
-  onPick,
-}: {
-  list: NonNullable<BotReply['list']>;
-  onClose: () => void;
-  onPick: (input: BotInput) => Promise<void>;
-}) {
-  const closeButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    closeButton.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  return (
-    <div className="absolute inset-0 z-10 flex flex-col justify-end bg-black/45" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={list.button}
-        className="flex max-h-[80%] flex-col rounded-t-2xl bg-white"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2 border-b border-zinc-200 px-2 py-1.5">
-          <button
-            ref={closeButton}
-            type="button"
-            aria-label="Cerrar"
-            onClick={onClose}
-            className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-[#075e54]"
-          >
-            <X size={20} aria-hidden />
-          </button>
-          <p className="font-bold">{list.button}</p>
-        </div>
-        <ul className="overflow-y-auto pb-2">
-          {list.rows.map((r) => (
-            <li key={r.id}>
-              <button
-                type="button"
-                onClick={() => void onPick({ text: r.title, optionId: r.id })}
-                className="min-h-12 w-full px-5 py-2 text-left hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-              >
-                <span className="block text-base font-medium">{r.title}</span>
-                {r.description && <span className="block text-sm text-zinc-600">{r.description}</span>}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
     </div>
   );
 }

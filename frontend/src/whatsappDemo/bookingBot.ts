@@ -9,18 +9,20 @@ import type {
   DemoBarber,
   DemoBooking,
   DemoService,
-  ReplyOption,
 } from './types';
 import { addDays, isInPeriod, normalize, understand, weekdayOf, type DayPeriod } from './understand';
 
-const MAX_LIST_ROWS = 10;
 const DAYS_AHEAD = 14;
 /** Igual que DEPOSIT_REFUND_MIN_HOURS del backend. */
 const DEPOSIT_REFUND_MIN_HOURS = 2;
 const WEEKDAY_NAMES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
-type ListKind = 'service' | 'barber' | 'date' | 'time';
-type Step = 'menu' | ListKind | 'name' | 'confirm' | 'change' | 'payment';
+/** Cuántos días y horarios nombrar por mensaje, para que se lea como una charla. */
+const DAYS_TO_MENTION = 4;
+const TIMES_TO_MENTION = 5;
+
+type Field = 'service' | 'barber' | 'date' | 'time';
+type Step = 'idle' | Field | 'name' | 'confirm' | 'change' | 'cancel';
 
 interface Draft {
   service?: DemoService;
@@ -57,17 +59,37 @@ export function formatPesos(amount: number): string {
   return `$${Math.round(amount).toLocaleString('es-AR')}`;
 }
 
-function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+/** "a, b y c" */
+function join(items: string[], last = 'y'): string {
+  if (items.length < 2) return items.join('');
+  return `${items.slice(0, -1).join(', ')} ${last} ${items[items.length - 1]}`;
 }
+
+/** Elige `count` valores repartidos a lo largo de la lista. */
+function spread<T>(items: T[], count: number): T[] {
+  if (items.length <= count) return items;
+  return Array.from({ length: count }, (_, i) => items[Math.round((i * (items.length - 1)) / (count - 1))]);
+}
+
+const YES = /^(si|dale|ok|oka|okey|listo|bueno|obvio|claro|confirmo|confirmar|de una|perfecto|joya|genial|esta bien|va)\b/;
+const NO = /^(no|nop|mejor no)\b/;
 
 /** Conversación de reserva de un cliente. No depende de la pantalla ni de quién envía los mensajes. */
 export class BookingBot {
-  private step: Step = 'menu';
+  private step: Step = 'idle';
   private draft: Draft = {};
   private clientName = '';
   private nextId = 1;
   private bookingList: DemoBooking[] = [];
+  /** Servicios entre los que dudamos tras un texto ambiguo ("un corte"). */
+  private serviceChoices: DemoService[] = [];
+  private servicesListed = false;
+  /** Horarios que ofrecimos en el último mensaje. */
+  private offered: string[] = [];
+  /** Turno que el cliente está por cancelar. */
+  private cancelling: DemoBooking | null = null;
+  /** Le preguntamos si quiere un turno: un "sí" empieza la reserva. */
+  private inviting = false;
 
   constructor(
     private readonly source: BookingSource,
@@ -87,7 +109,7 @@ export class BookingBot {
       return [...expired, ...replies];
     } catch (err) {
       console.error('[Demo WhatsApp]', err);
-      return [...expired, { text: 'No pude consultar la agenda. Probá de nuevo en un momento.' }];
+      return [...expired, { text: 'Uy, no pude mirar la agenda. ¿Me lo escribís de nuevo en un ratito?' }];
     }
   }
 
@@ -97,98 +119,100 @@ export class BookingBot {
       (b) => b.status === 'pending_payment' && this.now() >= b.paymentDueAt
     );
     for (const b of late) b.status = 'expired';
-    if (late.length && this.step === 'payment') this.step = 'menu';
     return late.map((b) => ({
-      text: `Pasaron los ${DEPOSIT_PAYMENT_MINUTES} minutos y no recibimos la seña, así que liberamos el turno del ${formatDay(b.date)} a las ${b.time}.`,
-      buttons: [{ id: 'book', title: 'Reservar de nuevo' }],
+      text: `${this.firstName(b.name)}, pasaron los ${DEPOSIT_PAYMENT_MINUTES} minutos y no me llegó la seña, así que tuve que liberar el turno ${this.when(b.date, b.time)}. Si todavía lo querés, decime y busco lugar de nuevo.`,
     }));
   }
 
   private async handleOption(id: string): Promise<BotReply[]> {
-    const [kind, ...rest] = id.split(':');
-    const value = rest.join(':');
-    switch (kind) {
-      case 'book':
-        return this.startBooking();
-      case 'mine':
-        return this.showBookings();
-      case 'human':
-        return this.handOver();
-      case 'more': {
-        const [list, page] = value.split(':');
-        return this.ask(list as ListKind, Number(page));
-      }
-      case 'service':
-        this.draft.service = this.source.services.find((s) => s.id === value);
-        return this.advance();
-      case 'barber':
-        this.draft.barber = value === 'any' ? null : this.source.barbers.find((b) => b.id === value);
-        return this.advance();
-      case 'date':
-        this.draft.date = value;
-        return this.advance();
-      case 'time':
-        this.draft.time = value;
-        return this.advance();
-      case 'confirm':
-        return this.step === 'confirm' ? this.confirm() : this.advance();
-      case 'change':
-        return value ? this.changeField(value as ListKind) : this.askWhatToChange();
-      case 'pay':
-        return this.pay(value);
-      case 'cancel':
-        return this.askCancel(value);
-      case 'cancel-yes':
-        return this.cancel(value);
-      default:
-        return this.menu();
-    }
+    const [kind, value] = id.split(':');
+    if (kind === 'book') return this.startBooking();
+    if (kind === 'mine') return this.showBookings();
+    if (kind === 'human') return this.handOver();
+    return this.pay(value);
   }
 
   private async handleText(text: string): Promise<BotReply[]> {
-    const t = normalize(text);
+    const t = normalize(text).replace(/^[¿¡]+/, '');
 
-    if (/\b(humano|persona|asesor)\b|\bhablar con (alguien|la barberia|ustedes)\b/.test(t)) return this.handOver();
-    if (/^(mi|mis) turnos?$|\b(ver|tengo) (mi |mis |un |algun )?turnos?\b/.test(t)) return this.showBookings();
-    if (/\b(cancelar|cancela|cancelo|anular)\b/.test(t)) {
-      if (this.step !== 'menu' && this.step !== 'payment') {
+    if (/\b(humano|asesor|persona real)\b|\bhablar con una persona\b|\bhablar con (alguien|la barberia|ustedes)\b/.test(t)) return this.handOver();
+    if (/^(mi|mis) turnos?\b|\bturnos? tengo\b|\b(ver|tengo|cuando es) (mi |mis |un |algun )?turnos?\b/.test(t)) return this.showBookings();
+    if (this.step === 'cancel') return this.continueCancel(text, t);
+    const cantGo = this.step === 'idle' && /\bno (puedo|voy a poder) ir\b/.test(t);
+    if (cantGo || /\b(cancelar|cancela|cancelo|cancelame|anular)\b/.test(t)) {
+      if (this.step !== 'idle') {
         this.reset();
-        return [{ text: 'Listo, no reservé nada.', buttons: this.menuButtons() }];
+        return [{ text: 'Listo, lo dejamos ahí y no reservé nada. Cuando quieras, escribime.' }];
       }
-      return this.showBookings();
+      return this.startCancel(text);
     }
-    if (/^(menu|inicio|empezar|volver)$/.test(t)) return this.menu();
+    if (this.step === 'idle' && /^(hola|holis|buenas|buen dia|buenos dias|buenas tardes|buenas noches|menu)[\s!.,]*$/.test(t)) {
+      return this.greet();
+    }
+    if (/\bya (pague|transferi|esta pag[ao])\b/.test(t)) return this.checkPayment();
 
-    if (this.step === 'name') {
-      const name = text.replace(/\s+/g, ' ').trim().slice(0, 60);
-      if (!/\p{L}{2,}/u.test(name)) return [{ text: 'Decime tu nombre y apellido para anotar el turno.' }];
-      this.clientName = name;
-      return this.advance();
-    }
-    if (this.step === 'confirm') {
-      if (/^(si|dale|ok|oka|listo|confirmo|confirmar|de una|perfecto)\b/.test(t)) return this.confirm();
-      if (/^no\b/.test(t)) {
-        const changed = await this.applyText(text);
-        return changed ? this.advance() : this.askWhatToChange();
-      }
+    const question = this.answerQuestion(t, text);
+    if (question) return this.step === 'idle' ? [question] : [question, ...(await this.advance())];
+
+    if (this.step === 'name' && !/\d|^(no|mejor|cambi)/.test(t)) return this.saveName(text);
+    if (this.step === 'confirm' && YES.test(t)) return this.confirm();
+    if (this.step === 'time' && this.offered.length) {
+      if (this.offered.length === 1 && YES.test(t)) this.draft.time = this.offered[0];
+      else if (/\b(primero|primera|lo antes posible|cuanto antes|cualquiera?)\b/.test(t)) this.draft.time = this.offered[0];
+      else if (/\bultim[oa]\b/.test(t)) this.draft.time = this.offered[this.offered.length - 1];
+      else if (/\b(otros?|mas|todos) (horarios?|opciones)\b|\b(que|alguno?|hay) (otro|mas)\b|^(no|ningun[oa])( |$)(?!.*\d)/.test(t) && !this.applyText(text)) return this.allTimes();
+      if (this.draft.time) return this.advance();
     }
 
-    const fresh = this.step === 'menu' || this.step === 'payment';
+    const fresh = this.step === 'idle';
     if (fresh) this.draft = {};
-    if (await this.applyText(text)) return this.advance(true);
+    if (this.applyText(text)) return this.advance(true);
     if (fresh) {
-      if (/\b(turno|reserva|reservar|agendar|lugar|cita)\b/.test(t)) return this.startBooking();
-      return this.menu();
+      if (/\b(turnos?|reserva|reservar|reservame|agendar|lugar|cita)\b/.test(t)) return this.startBooking();
+      return this.smallTalk(t);
     }
-    const again = this.step === 'change' ? this.askWhatToChange() : await this.advance();
-    again[0] = { ...again[0], text: `No te entendí. ${again[0].text}` };
+    if (this.step === 'confirm' || this.step === 'change') {
+      const field = this.fieldNamed(t);
+      if (field) {
+        this.draft[field] = undefined;
+        if (field === 'time' || field === 'date') this.draft.period = undefined;
+        return this.advance();
+      }
+      this.step = 'change';
+      return [
+        {
+          text: NO.test(t)
+            ? 'Dale, ¿qué te cambio? Puede ser el servicio, el barbero, el día o el horario.'
+            : 'Perdón, no te seguí. ¿Querés que cambie el servicio, el barbero, el día o el horario?',
+        },
+      ];
+    }
+    const again = await this.advance();
+    again[0] = { ...again[0], text: `Perdón, no te seguí. ${again[0].text}` };
     return again;
   }
 
+  private fieldNamed(t: string): Field | null {
+    if (/\b(horarios?|hora)\b/.test(t)) return 'time';
+    if (/\b(dia|fecha)\b/.test(t)) return 'date';
+    if (/\b(barbero|peluquero)\b/.test(t)) return 'barber';
+    if (/\bservicio\b/.test(t)) return 'service';
+    return null;
+  }
+
   /** Suma al turno lo que se entendió del texto. Devuelve false si no había nada útil. */
-  private async applyText(text: string): Promise<boolean> {
-    const found = understand(text, this.source, todayInArgentina(this.now()));
+  private applyText(text: string): boolean {
+    const expecting = this.step === 'date' || this.step === 'time' ? this.step : undefined;
+    const found = understand(text, this.source, this.today(), expecting);
     const d = this.draft;
+    if (this.serviceChoices.length) {
+      // "el de cabello" responde sobre los servicios que acabamos de nombrar, no sobre todo el catálogo.
+      const { services } = understand(text, { ...this.source, services: this.serviceChoices }, this.today());
+      if (services.length) found.services = services;
+      else if (/\b(normal|comun|clasico|adulto|primero|para mi)\b/.test(normalize(text))) {
+        found.services = [this.serviceChoices[0]];
+      }
+    }
     if (found.services.length === 1) d.service = found.services[0];
     this.serviceChoices = found.services.length > 1 && !d.service ? found.services : [];
     if (found.barber !== undefined) d.barber = found.barber;
@@ -203,36 +227,81 @@ export class BookingBot {
     );
   }
 
-  /** Servicios entre los que dudamos tras un texto ambiguo ("un corte"). */
-  private serviceChoices: DemoService[] = [];
-
   private reset(): void {
-    this.step = 'menu';
+    this.step = 'idle';
     this.draft = {};
     this.serviceChoices = [];
+    this.offered = [];
+    this.cancelling = null;
+    this.inviting = false;
+    this.servicesListed = false;
   }
 
-  private menuButtons(): ReplyOption[] {
-    return [
-      { id: 'book', title: 'Reservar turno' },
-      { id: 'mine', title: 'Mis turnos' },
-      { id: 'human', title: 'Hablar con alguien' },
-    ];
+  private today(): string {
+    return todayInArgentina(this.now());
   }
 
-  private menu(): BotReply[] {
+  private firstName(name = this.clientName): string {
+    return name.split(' ')[0];
+  }
+
+  /** "hoy", "mañana" o "el jueves 24" */
+  private day(date: string): string {
+    if (date === this.today()) return 'hoy';
+    if (date === addDays(this.today(), 1)) return 'mañana';
+    return `el ${WEEKDAY_NAMES[weekdayOf(date)].toLowerCase()} ${Number(date.slice(8))}`;
+  }
+
+  /** "de hoy a las 17:00", "del jueves 24 a las 17:00" */
+  private when(date: string, time: string): string {
+    return `de ${this.day(date)} a las ${time}`.replace('de el ', 'del ');
+  }
+
+  private greet(): BotReply[] {
     this.reset();
+    if (this.clientName) {
+      this.inviting = true;
+      return [{ text: `¡Hola de nuevo, ${this.firstName()}! ¿Te busco un turno?` }];
+    }
     return [
       {
-        text: '¡Hola! Soy el asistente de *Lion Barber*. Podés tocar una opción o escribirme directo qué turno querés.',
-        buttons: this.menuButtons(),
+        text: '¡Hola! Gracias por escribir a *Lion Barber*. ¿En qué te ayudo?',
+        buttons: [
+          { id: 'book', title: 'Reservar turno' },
+          { id: 'mine', title: 'Mis turnos' },
+          { id: 'human', title: 'Hablar con alguien' },
+        ],
       },
     ];
   }
 
+  private smallTalk(t: string): Promise<BotReply[]> | BotReply[] {
+    const next = this.activeBookings()[0];
+    if (/\b(gracias|genial|chau|nos vemos|joya|buenisimo)\b/.test(t)) {
+      const name = this.clientName ? `, ${this.firstName()}` : '';
+      return [{ text: next ? `¡Gracias a vos${name}! Nos vemos ${this.day(next.date)} a las ${next.time}.` : `¡Gracias a vos${name}!` }];
+    }
+    if (YES.test(t) && (this.inviting || !next)) return this.startBooking();
+    if (NO.test(t) || YES.test(t)) return [{ text: 'Dale, cualquier cosa escribime.' }];
+    return [{ text: 'Perdón, no te seguí. Contame si querés sacar un turno, ver los que tenés o que te responda alguien de la barbería.' }];
+  }
+
+  /** Preguntas sueltas que se pueden hacer en cualquier momento. */
+  private answerQuestion(t: string, text: string): BotReply | null {
+    if (/\b(cuanto (sale|cuesta|esta|vale|cobran)|precios?)\b/.test(t)) {
+      const { services } = understand(text, this.source, this.today());
+      const asked = services.length ? services : this.source.services;
+      const prices = asked.map((s) => `${s.name}: ${formatCatalogPriceArs(s.price)}`);
+      const invite = this.step === 'idle' ? '\n\nSi querés un turno, decime qué te hacés y qué día te queda bien.' : '';
+      return { text: `${prices.join('\n')}${invite}` };
+    }
+    if (/\b(donde (estan|queda|quedan|es)|direccion|ubicacion)\b/.test(t)) return { text: `Estamos en ${SHOP_ADDRESS}.` };
+    return null;
+  }
+
   private handOver(): BotReply[] {
     this.reset();
-    return [{ text: 'Dale, le aviso a la barbería y te responden por este mismo chat.' }];
+    return [{ text: 'Dale, le aviso a los chicos y te responden por acá.' }];
   }
 
   private startBooking(): Promise<BotReply[]> {
@@ -240,192 +309,143 @@ export class BookingBot {
     return this.advance();
   }
 
-  /** Pregunta lo primero que falte; cuando está todo, muestra el resumen. */
+  private saveName(text: string): BotReply[] | Promise<BotReply[]> {
+    const name = text
+      .replace(/^\s*(?:me llamo|soy|a nombre de|mi nombre es|es para|para)\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[.!,]+$/, '')
+      .trim()
+      .slice(0, 60);
+    if (!/\p{L}{2,}/u.test(name)) return [{ text: '¿Me pasás tu nombre y apellido así te anoto?' }];
+    this.clientName = name.replace(/(^|\s)\p{Ll}/gu, (c) => c.toUpperCase());
+    return this.advance();
+  }
+
+  /** Pregunta lo primero que falte; cuando está todo, pide la confirmación. */
   private async advance(fromText = false): Promise<BotReply[]> {
     if (!fromText) this.serviceChoices = [];
+    this.offered = [];
     // Si falla la consulta de horarios, el próximo mensaje sigue esta reserva en vez de empezar otra.
-    if (this.step === 'menu' || this.step === 'payment') this.step = 'service';
+    if (this.step === 'idle') this.step = 'service';
     const d = this.draft;
-    if (!d.service) return this.ask('service');
-    if (d.barber === undefined) return this.ask('barber');
-    if (!d.date) return this.ask('date');
+    if (!d.service) return this.askService();
+    if (d.barber === undefined) return this.askBarber(d.service);
+    if (!d.date) return this.askDate(d.service);
 
     const slots = await this.freeSlots(d.date, d.barber, d.service.duration);
     if (!slots.length) {
-      const day = formatDay(d.date);
+      const day = this.day(d.date);
       d.date = undefined;
-      const [question] = await this.ask('date');
-      return [{ ...question, text: `El ${day} no quedan turnos${this.withBarber()}. ${question.text}` }];
+      return this.askDate(d.service, `Uh, ${day} no me queda nada${this.withBarber()}. `);
     }
-    if (!d.time) return this.ask('time');
+    if (!d.time) return this.askTime(d.date, slots);
     if (!slots.includes(d.time)) {
       const wanted = d.time;
       d.time = undefined;
       this.step = 'time';
-      const nearest = [...slots]
+      this.offered = [...slots]
         .sort((a, b) => Math.abs(toMinutes(a) - toMinutes(wanted)) - Math.abs(toMinutes(b) - toMinutes(wanted)))
         .slice(0, 3)
         .sort();
       return [
         {
-          text: `El ${formatDay(d.date)} a las ${wanted} no hay lugar${this.withBarber()}. Lo más cercano es:`,
-          buttons: nearest.map((time) => ({ id: `time:${time}`, title: time })),
+          text: `Uh, ${this.day(d.date)} a las ${wanted} no tengo lugar${this.withBarber()}. ¿Te sirve a las ${join(this.offered, 'o')}?`,
         },
       ];
     }
     if (!this.clientName) {
       this.step = 'name';
-      return [{ text: '¿A nombre de quién lo anoto?' }];
+      return [{ text: `Genial, ${this.day(d.date)} a las ${d.time} tengo lugar${this.withBarber()}. ¿A nombre de quién lo anoto?` }];
     }
-    return this.summary();
+    return this.summary(d.service, d.date, d.time);
   }
 
   private withBarber(): string {
     return this.draft.barber ? ` con ${this.draft.barber.name}` : '';
   }
 
-  private async ask(kind: ListKind, page = 0): Promise<BotReply[]> {
-    this.step = kind;
-    const d = this.draft;
-    if (kind === 'service') {
-      const some = this.serviceChoices;
-      const rows = (some.length ? some : this.source.services).map((s) => ({
-        id: `service:${s.id}`,
-        title: s.name,
-        description: `${formatCatalogPriceArs(s.price)}, ${s.duration} min`,
-      }));
-      return [this.list(kind, some.length ? '¿Cuál de estos servicios querés?' : '¿Qué te hacemos?', 'Ver servicios', rows, page)];
+  private askService(): BotReply[] {
+    this.step = 'service';
+    const priced = (s: DemoService) => `${s.name} (${formatCatalogPriceArs(s.price)})`;
+    if (this.serviceChoices.length) {
+      return [{ text: `¿Cuál sería: ${join(this.serviceChoices.map(priced), 'o')}?` }];
     }
-    if (kind === 'barber') {
-      const rows = [
-        { id: 'barber:any', title: 'Cualquiera', description: 'El primero que esté libre' },
-        ...this.source.barbers.map((b) => ({ id: `barber:${b.id}`, title: b.name })),
-      ];
-      return [this.list(kind, `*${d.service?.name ?? 'Turno'}*, anotado. ¿Con quién querés atenderte?`, 'Ver barberos', rows, page)];
+    if (this.servicesListed) {
+      const names = join(this.source.services.map((s) => s.name.toLowerCase()), 'o');
+      return [{ text: `Me falta saber qué te querés hacer. ¿${names[0].toUpperCase()}${names.slice(1)}?` }];
     }
-    // Un botón viejo del chat puede llegar sin los datos previos.
-    if (!d.service) return this.ask('service');
-    const duration = d.service.duration;
-    if (kind === 'date') {
-      const today = todayInArgentina(this.now());
-      const days = Array.from({ length: DAYS_AHEAD }, (_, i) => addDays(today, i));
-      const slots = await Promise.all(days.map((day) => this.freeSlots(day, d.barber ?? null, duration)));
-      const rows = days.flatMap((day, i) => {
-        const n = slots[i].length;
-        if (!n) return [];
-        const title = i === 0 ? `Hoy, ${formatDay(day)}` : i === 1 ? `Mañana, ${formatDay(day)}` : formatDay(day);
-        return [{ id: `date:${day}`, title, description: n === 1 ? '1 horario libre' : `${n} horarios libres` }];
-      });
-      if (!rows.length) {
-        this.reset();
-        return [
-          {
-            text: 'No quedan turnos en las próximas dos semanas. ¿Querés que te responda alguien de la barbería?',
-            buttons: [{ id: 'human', title: 'Hablar con alguien' }, { id: 'book', title: 'Probar otra opción' }],
-          },
-        ];
-      }
-      return [this.list(kind, `¿Qué día te queda bien${this.withBarber()}?`, 'Ver días', rows, page)];
-    }
-    if (!d.date) return this.ask('date');
-    let slots = await this.freeSlots(d.date, d.barber ?? null, duration);
-    let text = `Horarios libres para el *${formatDay(d.date)}*${this.withBarber()}. ¿Cuál preferís?`;
-    if (d.period) {
-      const period = d.period;
-      const filtered = slots.filter((s) => isInPeriod(s, period));
-      const when = period === 'mediodía' ? 'al mediodía' : `a la ${period}`;
-      if (filtered.length) {
-        slots = filtered;
-        text = `Esto hay el *${formatDay(d.date)}* ${when}${this.withBarber()}. ¿Cuál preferís?`;
-      } else {
-        text = `El *${formatDay(d.date)}* no queda nada ${when}${this.withBarber()}. Estos son los otros horarios:`;
-        d.period = undefined;
-      }
-    }
-    if (!slots.length) return this.advance();
-    return [this.list(kind, text, 'Ver horarios', slots.map((s) => ({ id: `time:${s}`, title: s })), page)];
+    this.servicesListed = true;
+    const name = this.clientName ? `, ${this.firstName()}` : '';
+    return [{ text: `¡Dale${name}! ¿Qué te querés hacer? Tenemos:\n\n${this.source.services.map(priced).join('\n')}` }];
   }
 
-  /** Lista con el tope de filas de WhatsApp; si no entra todo, la última fila trae más. */
-  private list(kind: ListKind, text: string, button: string, all: ReplyOption[], page: number): BotReply {
-    let rows = all;
-    if (all.length > MAX_LIST_ROWS) {
-      const size = MAX_LIST_ROWS - 1;
-      const pages = Math.ceil(all.length / size);
-      const current = page % pages;
-      rows = all.slice(current * size, (current + 1) * size);
-      rows.push({
-        id: `more:${kind}:${(current + 1) % pages}`,
-        title: current + 1 < pages ? 'Ver más' : 'Volver al principio',
-      });
-    }
-    return {
-      text,
-      list: {
-        button,
-        rows: rows.map((r) => ({
-          ...r,
-          title: clip(r.title, 24),
-          ...(r.description ? { description: clip(r.description, 72) } : {}),
-        })),
+  private askBarber(service: DemoService): BotReply[] {
+    this.step = 'barber';
+    const names = join(this.source.barbers.map((b) => b.name));
+    return [
+      {
+        text: `Perfecto, ${service.name.toLowerCase()}. ¿Con quién te gustaría atenderte? Están ${names}. Si te da igual, te busco el primero que esté libre.`,
       },
-    };
+    ];
   }
 
-  private summary(): BotReply[] {
+  private async askDate(service: DemoService, before = ''): Promise<BotReply[]> {
+    this.step = 'date';
+    const days = Array.from({ length: DAYS_AHEAD }, (_, i) => addDays(this.today(), i));
+    const slots = await Promise.all(days.map((day) => this.freeSlots(day, this.draft.barber ?? null, service.duration)));
+    const free = days.filter((_, i) => slots[i].length).slice(0, DAYS_TO_MENTION);
+    if (!free.length) {
+      const who = this.withBarber();
+      this.reset();
+      return [{ text: `No me queda lugar${who} en las próximas dos semanas. Si querés probamos con otro barbero, o le aviso a los chicos para que te respondan.` }];
+    }
+    const lead = before || (this.draft.barber ? `Dale, con ${this.draft.barber.name}. ` : '');
+    return [{ text: `${lead}¿Qué día te queda bien? Tengo lugar ${join(free.map((d) => this.day(d)))}.` }];
+  }
+
+  private askTime(date: string, slots: string[]): BotReply[] {
+    this.step = 'time';
+    const { period } = this.draft;
+    const inPeriod = period ? slots.filter((s) => isInPeriod(s, period)) : slots;
+    const when = !period ? '' : period === 'mediodía' ? ' al mediodía' : ` a la ${period}`;
+    const options = inPeriod.length ? inPeriod : slots;
+    this.offered = spread(options, TIMES_TO_MENTION);
+    const times = join(this.offered);
+    if (!inPeriod.length) {
+      this.draft.period = undefined;
+      return [{ text: `Uh, ${this.day(date)}${when} no me queda nada${this.withBarber()}. Sí tengo a las ${times}. ¿Te sirve?` }];
+    }
+    const more = options.length > this.offered.length ? ', entre otros' : '';
+    return [
+      { text: `Para ${this.day(date)}${when}${this.withBarber()} tengo a las ${times}${more}. ¿A qué hora querés venir?` },
+    ];
+  }
+
+  private async allTimes(): Promise<BotReply[]> {
+    const { service, barber, date } = this.draft;
+    if (!service || !date) return this.advance();
+    this.offered = await this.freeSlots(date, barber ?? null, service.duration);
+    if (!this.offered.length) return this.advance();
+    return [{ text: `Estos son todos los que tengo ${this.day(date)}${this.withBarber()}: ${join(this.offered)}. ¿Cuál preferís?` }];
+  }
+
+  private summary(service: DemoService, date: string, time: string): BotReply[] {
     this.step = 'confirm';
-    const { service, barber, date, time } = this.draft;
-    if (!service || !date || !time) return this.menu();
     const price = parseArsAmount(service.price) ?? 0;
+    const deposit = formatPesos(calculateDepositAmountArs(price, DEPOSIT_PERCENT));
     return [
       {
-        text: [
-          `*${service.name}* con ${barber ? barber.name : 'el barbero que esté libre'}`,
-          `${formatDay(date)} a las *${time}*`,
-          `A nombre de ${this.clientName}`,
-          '',
-          `Sale ${formatPesos(price)}. Para confirmarlo se paga una seña de *${formatPesos(calculateDepositAmountArs(price, DEPOSIT_PERCENT))}* y el resto en el local.`,
-          '',
-          '¿Lo reservo?',
-        ].join('\n'),
-        buttons: [{ id: 'confirm', title: 'Sí, reservar' }, { id: 'change', title: 'Cambiar algo' }],
+        text: `${this.firstName()}, te anoto *${service.name.toLowerCase()}*${this.withBarber() || ' con el primero que esté libre'}, ${this.day(date)} a las *${time}*.\n\nSale ${formatPesos(price)}: ${deposit} de seña para confirmarlo y el resto lo pagás en el local. ¿Te lo reservo?`,
       },
     ];
-  }
-
-  private askWhatToChange(): BotReply[] {
-    if (!this.draft.service) return this.menu();
-    this.step = 'change';
-    return [
-      {
-        text: '¿Qué querés cambiar?',
-        list: {
-          button: 'Ver opciones',
-          rows: [
-            { id: 'change:service', title: 'Servicio' },
-            { id: 'change:barber', title: 'Barbero' },
-            { id: 'change:date', title: 'Día' },
-            { id: 'change:time', title: 'Horario' },
-          ],
-        },
-      },
-    ];
-  }
-
-  private changeField(field: ListKind): Promise<BotReply[]> {
-    this.draft[field] = undefined;
-    if (field === 'time' || field === 'date') this.draft.period = undefined;
-    return this.advance();
   }
 
   private async confirm(): Promise<BotReply[]> {
     const { service, date, time } = this.draft;
     if (!service || !date || !time) return this.advance();
     const barber = await this.findFreeBarber(date, time, service.duration, this.draft.barber ?? null);
-    if (!barber) {
-      // Se ocupó mientras conversábamos: advance() ofrece los horarios más cercanos.
-      return this.advance();
-    }
+    // Si se ocupó mientras conversábamos, advance() ofrece los horarios más cercanos.
+    if (!barber) return this.advance();
     const booking: DemoBooking = {
       id: String(this.nextId++),
       name: this.clientName,
@@ -439,84 +459,117 @@ export class BookingBot {
     };
     this.bookingList.push(booking);
     this.reset();
-    this.step = 'payment';
     return [
       {
-        text: `Te guardo el lugar con ${barber.name} por *${DEPOSIT_PAYMENT_MINUTES} minutos*. Pagá la seña de *${formatPesos(booking.depositArs)}* con Mercado Pago y queda confirmado.`,
-        buttons: [{ id: `pay:${booking.id}`, title: 'Pagar seña' }, { id: `cancel:${booking.id}`, title: 'Cancelar turno' }],
+        text: `¡Buenísimo! Te guardo el lugar con ${barber.name} por *${DEPOSIT_PAYMENT_MINUTES} minutos*. Pagá la seña de ${formatPesos(booking.depositArs)} con este link de Mercado Pago y queda confirmado:`,
+        link: this.payLink(booking),
       },
     ];
+  }
+
+  private payLink(b: DemoBooking): BotReply['link'] {
+    return { id: `pay:${b.id}`, title: `Pagar seña de ${formatPesos(b.depositArs)}` };
+  }
+
+  private checkPayment(): BotReply[] {
+    const pending = this.bookingList.find((b) => b.status === 'pending_payment');
+    if (pending) return [{ text: 'Todavía no me figura el pago. Te dejo el link de nuevo:', link: this.payLink(pending) }];
+    const next = this.activeBookings()[0];
+    if (next) return [{ text: `Sí, la seña ya me figura. Te esperamos ${this.day(next.date)} a las ${next.time}.` }];
+    return [{ text: 'No tengo ningún turno esperando seña. ¿Te busco uno?' }];
   }
 
   private pay(id: string): BotReply[] {
     const b = this.bookingList.find((x) => x.id === id);
     if (!b || b.status === 'cancelled' || b.status === 'expired') {
-      return [{ text: 'Ese turno ya no está reservado.', buttons: [{ id: 'book', title: 'Reservar de nuevo' }] }];
+      return [{ text: 'Ese turno ya no está reservado. Si querés, te busco otro.' }];
     }
-    if (b.status === 'scheduled') return [{ text: 'La seña de ese turno ya está paga.' }];
+    if (b.status === 'scheduled') return [{ text: 'Esa seña ya está paga y el turno está confirmado.' }];
     b.status = 'scheduled';
-    if (this.step === 'payment') this.reset();
     return [
       {
-        text: `¡Listo, ${b.name.split(' ')[0]}! Recibimos la seña y tu turno quedó *confirmado*.\n\n${b.service.name} con ${b.barber.name}\n${formatDay(b.date)} a las *${b.time}*\n${SHOP_ADDRESS}\n\nSi no podés venir, avisame por acá.`,
-        buttons: [{ id: 'mine', title: 'Mis turnos' }],
+        text: `¡Listo, ${this.firstName(b.name)}! Me llegó la seña y tu turno quedó *confirmado*. ${b.barber.name} te espera ${this.day(b.date)} a las *${b.time}* en ${SHOP_ADDRESS}.\n\nSi no podés venir, avisame por acá.`,
       },
     ];
   }
 
   private activeBookings(): DemoBooking[] {
-    return this.bookingList.filter(
-      (b) =>
-        (b.status === 'scheduled' || b.status === 'pending_payment') && startsAt(b.date, b.time) > this.now()
-    );
+    return this.bookingList
+      .filter(
+        (b) => (b.status === 'scheduled' || b.status === 'pending_payment') && startsAt(b.date, b.time) > this.now()
+      )
+      .sort((a, b) => startsAt(a.date, a.time) - startsAt(b.date, b.time));
+  }
+
+  private describe(b: DemoBooking): string {
+    return `${b.service.name.toLowerCase()} con ${b.barber.name} ${this.day(b.date)} a las ${b.time}`;
   }
 
   private showBookings(): BotReply[] {
     this.reset();
     const active = this.activeBookings();
-    if (!active.length) {
-      return [{ text: 'No tenés turnos reservados.', buttons: [{ id: 'book', title: 'Reservar turno' }] }];
-    }
-    return active.map((b) => ({
-      text: `*${formatDay(b.date)} a las ${b.time}*\n${b.service.name} con ${b.barber.name}\n${b.status === 'scheduled' ? 'Confirmado' : 'Falta pagar la seña'}`,
-      buttons: [
-        ...(b.status === 'pending_payment' ? [{ id: `pay:${b.id}`, title: 'Pagar seña' }] : []),
-        { id: `cancel:${b.id}`, title: 'Cancelar turno' },
-      ],
-    }));
+    if (!active.length) return [{ text: 'No tenés ningún turno reservado. ¿Te busco uno?' }];
+    const pending = active.find((b) => b.status === 'pending_payment');
+    const list = active.map((b) => this.describe(b) + (b.status === 'pending_payment' ? ', falta la seña' : ''));
+    return [
+      {
+        text: `Tenés ${join(list)}. Si no podés venir, escribime y lo cancelo.`,
+        ...(pending ? { link: this.payLink(pending) } : {}),
+      },
+    ];
   }
 
   private refundable(b: DemoBooking): boolean {
     return startsAt(b.date, b.time) - this.now() >= DEPOSIT_REFUND_MIN_HOURS * 3_600_000;
   }
 
-  private askCancel(id: string): BotReply[] {
-    const b = this.activeBookings().find((x) => x.id === id);
-    if (!b) return [{ text: 'Ese turno ya no está reservado.', buttons: this.menuButtons() }];
+  private startCancel(text: string): BotReply[] {
+    const active = this.activeBookings();
+    if (!active.length) return [{ text: 'No tenés ningún turno reservado para cancelar.' }];
+    this.step = 'cancel';
+    return active.length === 1 ? this.askCancel(active[0]) : this.pickCancel(text, active);
+  }
+
+  private pickCancel(text: string, active: DemoBooking[]): BotReply[] {
+    const found = understand(text, this.source, this.today(), 'date');
+    const hinted = Boolean(found.date || found.time || found.barber || found.services.length);
+    const matches = active.filter(
+      (b) =>
+        (!found.date || b.date === found.date) &&
+        (!found.time || b.time === found.time) &&
+        (!found.barber || b.barber.id === found.barber.id) &&
+        (!found.services.length || found.services.some((s) => s.id === b.service.id))
+    );
+    if (hinted && matches.length === 1) return this.askCancel(matches[0]);
+    return [{ text: `¿Cuál cancelo: ${join(active.map((b) => this.describe(b)), 'o')}?` }];
+  }
+
+  private askCancel(b: DemoBooking): BotReply[] {
+    this.cancelling = b;
     const deposit =
       b.status !== 'scheduled'
         ? ''
         : this.refundable(b)
           ? ` Te devolvemos la seña de ${formatPesos(b.depositArs)}.`
-          : ` Faltan menos de ${DEPOSIT_REFUND_MIN_HOURS} horas, así que la seña no se devuelve.`;
-    return [
-      {
-        text: `¿Cancelo el turno del ${formatDay(b.date)} a las ${b.time}?${deposit}`,
-        buttons: [{ id: `cancel-yes:${b.id}`, title: 'Sí, cancelar' }, { id: 'mine', title: 'No, lo dejo' }],
-      },
-    ];
+          : ` Como faltan menos de ${DEPOSIT_REFUND_MIN_HOURS} horas, la seña no se devuelve.`;
+    return [{ text: `¿Seguro que cancelo tu ${this.describe(b)}?${deposit}` }];
   }
 
-  private cancel(id: string): BotReply[] {
-    const b = this.activeBookings().find((x) => x.id === id);
-    if (!b) return [{ text: 'Ese turno ya no está reservado.', buttons: this.menuButtons() }];
+  private continueCancel(text: string, t: string): BotReply[] {
+    const b = this.cancelling;
+    if (NO.test(t)) {
+      this.reset();
+      return [{ text: 'Perfecto, lo dejo como está.' }];
+    }
+    if (!b) return this.startCancel(text);
+    if (!YES.test(t) && !/\bcancela/.test(t)) return [{ text: '¿Lo cancelo? Respondeme sí o no.' }];
+    this.reset();
+    if (!this.activeBookings().includes(b)) return [{ text: 'Ese turno ya no estaba reservado.' }];
     const refund = b.status === 'scheduled' && this.refundable(b);
     b.status = 'cancelled';
-    this.reset();
     return [
       {
-        text: `Turno cancelado.${refund ? ` La seña de ${formatPesos(b.depositArs)} vuelve a tu cuenta de Mercado Pago.` : ''}`,
-        buttons: [{ id: 'book', title: 'Reservar otro' }],
+        text: `Listo, lo cancelé.${refund ? ` La seña de ${formatPesos(b.depositArs)} vuelve a tu cuenta de Mercado Pago.` : ''} Cuando quieras otro turno, escribime.`,
       },
     ];
   }
